@@ -1,0 +1,180 @@
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from conftest import FakeResolver
+from scorecard.checks import dns_domain, exposure, mail, tls, web
+from scorecard.models import Finding
+from scorecard.net import InvalidDomain, normalize_domain
+from scorecard.scoring import remediation_plan, score
+
+
+# ---------- domain input ----------
+
+@pytest.mark.parametrize("raw,expected", [
+    ("https://www.Example.ca/contact?x=1", "example.ca"),
+    ("example.com.", "example.com"),
+    ("shop.example.co.uk:8443", "shop.example.co.uk"),
+    ("bücher.de", "xn--bcher-kva.de"),
+])
+def test_normalize(raw, expected):
+    assert normalize_domain(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["", "localhost", "10.0.0.1", "printer.local", "nas.lan", "a..b", "-bad.com", "x" * 300 + ".com", "foo"])
+def test_normalize_rejects(raw):
+    with pytest.raises(InvalidDomain):
+        normalize_domain(raw)
+
+
+# ---------- SPF ----------
+
+def test_spf_parse_does_not_count_all_as_lookup():
+    p = mail.parse_spf("v=spf1 include:_spf.google.com ip4:1.2.3.4 -all")
+    assert p == {"all": "-", "includes": ["_spf.google.com"], "redirect": None, "lookups": 1}
+
+
+def test_spf_pass_and_lookup_recursion():
+    r = FakeResolver({("ex.ca", "TXT"): ["v=spf1 include:a.net mx -all"],
+                      ("a.net", "TXT"): ["v=spf1 include:b.net a -all"],
+                      ("b.net", "TXT"): ["v=spf1 ip4:1.1.1.1 ~all"]})
+    f = mail.check_spf(r, "ex.ca", True)
+    assert f.status == "pass" and f.data["lookups"] == 4
+
+
+def test_spf_plus_all_is_critical():
+    f = mail.check_spf(FakeResolver({("ex.ca", "TXT"): ["v=spf1 +all"]}), "ex.ca", True)
+    assert f.status == "fail" and f.severity == "critical"
+
+
+def test_spf_too_many_lookups():
+    recs = {("ex.ca", "TXT"): ["v=spf1 " + " ".join(f"include:i{i}.net" for i in range(11)) + " -all"]}
+    f = mail.check_spf(FakeResolver(recs), "ex.ca", True)
+    assert f.status == "fail" and "limit is 10" in f.detail
+
+
+def test_spf_duplicate_records():
+    f = mail.check_spf(FakeResolver({("ex.ca", "TXT"): ["v=spf1 -all", "v=spf1 mx -all"]}), "ex.ca", True)
+    assert f.status == "fail"
+
+
+# ---------- DMARC ----------
+
+@pytest.mark.parametrize("rec,status", [
+    ("v=DMARC1; p=reject; rua=mailto:d@ex.ca", "pass"),
+    ("v=DMARC1; p=quarantine; pct=50", "warn"),
+    ("v=DMARC1; p=none", "warn"),
+    ("v=DMARC1; p=bogus", "fail"),
+])
+def test_dmarc(rec, status):
+    f = mail.check_dmarc(FakeResolver({("_dmarc.ex.ca", "TXT"): [rec]}), "ex.ca")
+    assert f[0].status == status
+
+
+def test_dmarc_missing():
+    f = mail.check_dmarc(FakeResolver({}), "ex.ca")
+    assert f[0].status == "fail" and len(f) == 1
+
+
+def test_mail_run_no_mx_skips_dkim():
+    ids = [f.id for f in mail.run(FakeResolver({}), "ex.ca")]
+    assert "dkim" not in ids and "spf" in ids
+
+
+def test_dkim_found():
+    r = FakeResolver({("selector1._domainkey.ex.ca", "CNAME"): ["selector1-ex-ca._domainkey.ex.onmicrosoft.com."]})
+    assert mail.check_dkim(r, "ex.ca").status == "pass"
+
+
+# ---------- DNS / RDAP ----------
+
+def test_rdap_expiry():
+    now = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    body = {"events": [{"eventAction": "expiration", "eventDate": "2026-12-10T00:00:00Z"}],
+            "entities": [{"roles": ["registrar"], "vcardArray": ["vcard", [["fn", {}, "text", "IONOS SE"]]]}]}
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=body)))
+    f = dns_domain.check_expiry("ex.ca", client, now=now)
+    assert f.status == "fail" and "IONOS" in f.detail
+
+
+def test_ns_and_caa():
+    r = FakeResolver({("ex.ca", "NS"): ["ns1.x.", "ns2.x."], ("ex.ca", "CAA"): ['0 issue "letsencrypt.org"']})
+    assert dns_domain.check_ns(r, "ex.ca").status == "pass"
+    assert dns_domain.check_caa(r, "ex.ca").status == "pass"
+    assert dns_domain.check_dnssec(r, "ex.ca").status == "warn"
+
+
+# ---------- TLS assessment ----------
+
+def _cert(days, self_signed=False):
+    now = datetime.now(timezone.utc)
+    return {"subject": "ex.ca", "issuer": "R11", "not_after": now + timedelta(days=days),
+            "not_before": now - timedelta(days=30), "sans": ["ex.ca"], "self_signed": self_signed}
+
+
+def test_tls_assess():
+    assert tls.assess("ex.ca", {"ok": True, "version": "TLSv1.3", "cert": _cert(60), "error": None}).status == "pass"
+    assert tls.assess("ex.ca", {"ok": True, "version": "TLSv1.3", "cert": _cert(10), "error": None}).status == "warn"
+    exp = tls.assess("ex.ca", {"ok": False, "version": "TLSv1.2", "cert": _cert(-3), "error": "certificate has expired"})
+    assert exp.status == "fail" and exp.severity == "critical"
+    none = tls.assess("www.ex.ca", {"ok": False, "version": None, "cert": None, "error": "refused"})
+    assert none.status == "warn" and none.id == "tls_www"
+
+
+# ---------- Web ----------
+
+def _site(req: httpx.Request):
+    if req.url.scheme == "http":
+        return httpx.Response(301, headers={"location": f"https://{req.url.host}/"})
+    if req.url.path == "/.well-known/security.txt":
+        return httpx.Response(200, text="Contact: mailto:sec@ex.ca\nExpires: 2027-01-01T00:00:00Z")
+    return httpx.Response(200, headers={"strict-transport-security": "max-age=31536000", "x-content-type-options": "nosniff",
+                                        "server": "Apache/2.4.41 (Ubuntu)"}, text="<html></html>")
+
+
+def test_web_run():
+    client = httpx.Client(transport=httpx.MockTransport(_site))
+    out = {f.id: f for f in web.run("ex.ca", {"ex.ca": True}, client)}
+    assert out["https_redirect"].status == "pass"
+    assert out["hsts"].status == "pass"
+    assert out["csp"].status == "warn"
+    assert out["version_leak"].status == "warn"
+    assert out["security_txt"].status == "pass"
+
+
+def test_web_never_follows_off_domain():
+    seen = []
+
+    def handler(req):
+        seen.append(req.url.host)
+        return httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data/"})
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    web.run("ex.ca", {"ex.ca": True}, client)
+    assert "169.254.169.254" not in seen
+
+
+# ---------- Exposure ----------
+
+def test_ct_parse_and_risky():
+    entries = [{"name_value": "ex.ca\nwww.ex.ca"}, {"name_value": "*.dev.ex.ca"}, {"name_value": "vpn.ex.ca"},
+               {"name_value": "shop.ex.ca"}, {"name_value": "evil.com"}, {"name_value": "devices.ex.ca"}]
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=entries)))
+    f = exposure.check_ct("ex.ca", client)
+    assert f.status == "warn"
+    assert set(f.data["risky"]) == {"dev.ex.ca", "vpn.ex.ca"}
+    assert "evil.com" not in f.data["subdomains"]
+
+
+# ---------- Scoring ----------
+
+def test_scoring_and_cap():
+    fs = [Finding("a", "email", "A", "pass", weight=3), Finding("b", "email", "B", "fail", weight=1),
+          Finding("c", "web", "C", "pass", weight=2)]
+    s = score(fs)
+    assert s["categories"]["email"]["score"] == 75 and s["categories"]["web"]["score"] == 100
+    assert s["categories"]["dns"]["score"] is None
+    fs.append(Finding("d", "web", "Expired", "fail", severity="critical", weight=1, owner_fix="renew"))
+    s2 = score(fs)
+    assert s2["score"] <= 69 and s2["capped_by"] == ["d"]
+    assert remediation_plan(fs)[0]["id"] == "d"

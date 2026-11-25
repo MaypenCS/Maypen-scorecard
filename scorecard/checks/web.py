@@ -1,0 +1,157 @@
+"""Website checks: HTTP→HTTPS redirect, security headers, version disclosure, security.txt.
+
+Each check makes ordinary page requests (the same as a visitor's browser). Redirects are followed
+manually and only within the scanned domain and its www host.
+"""
+from __future__ import annotations
+
+import re
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from ..models import Finding, PASS, WARN, FAIL, INFO, ERROR
+
+CAT = "web"
+UA = "MaypenScorecard/0.1 (+https://maypencs.net/scorecard; passive security check)"
+VERSION_RE = re.compile(r"\d+\.\d+")
+
+
+def fetch(client: httpx.Client, url: str, allowed: set[str], max_hops: int = 5) -> tuple[httpx.Response | None, list[str]]:
+    """GET url following redirects only inside `allowed` hosts. Returns (final_response, chain)."""
+    chain = [url]
+    for _ in range(max_hops + 1):
+        host = (urlsplit(url).hostname or "").lower()
+        if host not in allowed:
+            return None, chain
+        resp = client.get(url, follow_redirects=False)
+        loc = resp.headers.get("location")
+        if resp.is_redirect and loc:
+            url = urljoin(url, loc)
+            chain.append(url)
+            if (urlsplit(url).hostname or "").lower() not in allowed:
+                return resp, chain     # off-domain redirect: stop, analyse this hop
+            continue
+        return resp, chain
+    return resp, chain
+
+
+def check_redirect(client: httpx.Client, host: str, allowed: set[str]) -> Finding:
+    f = Finding("https_redirect", CAT, "HTTP redirects to HTTPS", FAIL, "high", 3,
+                owner_fix="Make your website always open in secure (https) mode.",
+                tech_fix=f"Configure a 301 redirect from http://{host}/ to https://{host}/ (Cloudflare: SSL/TLS → Edge Certificates → Always Use HTTPS).")
+    try:
+        _, chain = fetch(client, f"http://{host}/", allowed)
+    except httpx.HTTPError as e:
+        f.status, f.severity = INFO, "low"
+        f.weight, f.detail, f.owner_fix, f.tech_fix = 0, f"Port 80 not reachable ({e.__class__.__name__}) — nothing served over plain HTTP.", "", ""
+        return f
+    f.data = {"chain": chain}
+    if len(chain) > 1 and chain[-1].startswith("https://"):
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, " → ".join(chain), "", ""
+    else:
+        f.detail = f"http://{host}/ is served without redirecting to HTTPS."
+    return f
+
+
+def header_findings(resp: httpx.Response, host: str) -> list[Finding]:
+    h = {k.lower(): v for k, v in resp.headers.items()}
+    out = []
+
+    hsts = h.get("strict-transport-security", "")
+    f = Finding("hsts", CAT, "HSTS (force HTTPS)", WARN, "medium", 2,
+                owner_fix="Tell browsers to always use the secure version of your site.",
+                tech_fix='Add header: Strict-Transport-Security: max-age=31536000; includeSubDomains')
+    m = re.search(r"max-age=(\d+)", hsts)
+    if m and int(m.group(1)) >= 15552000:
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, hsts, "", ""
+    elif m:
+        f.detail = f"HSTS max-age is short ({m.group(1)}s); recommended ≥ 6 months."
+    else:
+        f.detail = "No Strict-Transport-Security header."
+    out.append(f)
+
+    csp = h.get("content-security-policy", "")
+    f = Finding("csp", CAT, "Content-Security-Policy", WARN, "low", 1,
+                tech_fix="Add a Content-Security-Policy header (start with Content-Security-Policy-Report-Only to test).",
+                owner_fix="Add a browser rule that limits which scripts can run on your site.")
+    if csp:
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, csp[:200], "", ""
+    else:
+        f.detail = "No Content-Security-Policy header."
+    out.append(f)
+
+    xfo = h.get("x-frame-options", "")
+    framed = "frame-ancestors" in csp
+    f = Finding("clickjacking", CAT, "Clickjacking protection", WARN, "low", 1,
+                tech_fix="Add X-Frame-Options: SAMEORIGIN (or CSP frame-ancestors 'self').",
+                owner_fix="Stop other websites from embedding your pages to trick visitors.")
+    if xfo or framed:
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, f"X-Frame-Options: {xfo}" if xfo else "CSP frame-ancestors set", "", ""
+    else:
+        f.detail = "Neither X-Frame-Options nor CSP frame-ancestors is set."
+    out.append(f)
+
+    f = Finding("nosniff", CAT, "X-Content-Type-Options", WARN, "low", 1,
+                tech_fix="Add X-Content-Type-Options: nosniff")
+    if h.get("x-content-type-options", "").lower() == "nosniff":
+        f.status, f.detail, f.tech_fix = PASS, "nosniff", ""
+    else:
+        f.detail = "Header missing."
+    out.append(f)
+
+    f = Finding("referrer", CAT, "Referrer-Policy", WARN, "low", 1,
+                tech_fix="Add Referrer-Policy: strict-origin-when-cross-origin")
+    if h.get("referrer-policy"):
+        f.status, f.detail, f.tech_fix = PASS, h["referrer-policy"], ""
+    else:
+        f.detail = "Header missing (browsers default to strict-origin-when-cross-origin)."
+    out.append(f)
+
+    leaks = {k: h[k] for k in ("server", "x-powered-by", "x-aspnet-version", "x-generator") if k in h and VERSION_RE.search(h[k])}
+    f = Finding("version_leak", CAT, "Software version disclosure", PASS, "low", 1)
+    if leaks:
+        f.status = WARN
+        f.detail = "Headers reveal software versions: " + "; ".join(f"{k}: {v}" for k, v in leaks.items())
+        f.tech_fix = "Hide version numbers (e.g. Apache 'ServerTokens Prod', nginx 'server_tokens off', PHP 'expose_php = Off') and keep that software patched."
+        f.owner_fix = "Your website announces exactly which software versions it runs — hide that and make sure it's up to date."
+        f.data = leaks
+    else:
+        f.detail = "No version numbers in Server / X-Powered-By headers."
+    out.append(f)
+    return out
+
+
+def check_security_txt(client: httpx.Client, host: str, allowed: set[str]) -> Finding:
+    f = Finding("security_txt", CAT, "security.txt contact", WARN, "low", 1,
+                tech_fix=f"Publish https://{host}/.well-known/security.txt with Contact: and Expires: fields (RFC 9116).",
+                owner_fix="Publish a contact so people who find a security problem know how to tell you.")
+    try:
+        resp, _ = fetch(client, f"https://{host}/.well-known/security.txt", allowed, max_hops=2)
+    except httpx.HTTPError:
+        resp = None
+    if resp is not None and resp.status_code == 200 and "contact:" in resp.text[:5000].lower():
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, "security.txt published with a Contact field.", "", ""
+    else:
+        f.detail = "No valid /.well-known/security.txt."
+    return f
+
+
+def run(domain: str, https_ok: dict[str, bool], client: httpx.Client) -> list[Finding]:
+    allowed = {domain, f"www.{domain}"}
+    hosts = [h for h in (domain, f"www.{domain}") if h in https_ok]
+    if not hosts:
+        return []
+    primary = next((h for h in hosts if https_ok[h]), hosts[0])
+    findings = [check_redirect(client, primary, allowed)]
+    if not https_ok.get(primary):
+        return findings
+    try:
+        resp, chain = fetch(client, f"https://{primary}/", allowed)
+    except httpx.HTTPError as e:
+        findings.append(Finding("headers", CAT, "Security headers", ERROR, detail=f"Homepage fetch failed: {e.__class__.__name__}"))
+        return findings
+    if resp is not None:
+        findings += header_findings(resp, primary)
+    findings.append(check_security_txt(client, primary, allowed))
+    return findings

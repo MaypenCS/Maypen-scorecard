@@ -1,0 +1,121 @@
+"""DNS & domain checks: nameserver redundancy, DNSSEC, CAA, registration expiry."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import httpx
+
+from ..models import Finding, PASS, WARN, FAIL, INFO, ERROR
+from ..net import DnsLookup, DnsError
+
+CAT = "dns"
+RDAP_URL = "https://rdap.org/domain/{}"
+
+
+def check_ns(r: DnsLookup, domain: str) -> Finding:
+    f = Finding("ns", CAT, "Nameserver redundancy", FAIL, "medium", 2,
+                owner_fix="Make sure your domain has at least two DNS servers so it stays online if one fails.",
+                tech_fix="Configure at least two authoritative nameservers, ideally on separate networks.")
+    try:
+        ns = r.query(domain, "NS")
+    except DnsError as e:
+        f.status, f.detail = ERROR, str(e)
+        return f
+    f.data = {"ns": ns}
+    if len(ns) >= 2:
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, f"{len(ns)} nameservers: {', '.join(sorted(ns))}", "", ""
+    elif ns:
+        f.status, f.detail = WARN, f"Only one nameserver: {ns[0]}"
+    else:
+        f.detail = "No NS records found."
+    return f
+
+
+def check_dnssec(r: DnsLookup, domain: str) -> Finding:
+    f = Finding("dnssec", CAT, "DNSSEC", WARN, "low", 1,
+                owner_fix="Ask your domain registrar to enable DNSSEC, which stops attackers forging your DNS answers.",
+                tech_fix="Enable DNSSEC signing at your DNS host and publish the DS record at the registrar (Cloudflare: DNS → Settings → DNSSEC).")
+    try:
+        ds = r.query(domain, "DS")
+    except DnsError as e:
+        f.status, f.detail = ERROR, str(e)
+        return f
+    if ds:
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, "DS record published at the parent zone.", "", ""
+    else:
+        f.detail = "No DS record — DNSSEC is not enabled."
+    return f
+
+
+def check_caa(r: DnsLookup, domain: str) -> Finding:
+    f = Finding("caa", CAT, "CAA certificate restriction", WARN, "low", 1,
+                owner_fix="Lock down which companies are allowed to issue website certificates for your domain.",
+                tech_fix=f'Add CAA records, e.g. {domain} CAA 0 issue "letsencrypt.org" (list every CA you use).')
+    try:
+        caa = r.query(domain, "CAA")
+    except DnsError as e:
+        f.status, f.detail = ERROR, str(e)
+        return f
+    if caa:
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, "CAA: " + "; ".join(caa), "", ""
+        f.data = {"caa": caa}
+    else:
+        f.detail = "No CAA records — any certificate authority may issue certificates for this domain."
+    return f
+
+
+def parse_rdap(data: dict) -> dict:
+    out = {}
+    for ev in data.get("events", []) or []:
+        action, date = ev.get("eventAction"), ev.get("eventDate")
+        if action in ("expiration", "registration") and date:
+            try:
+                out[action] = datetime.fromisoformat(date.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+    for ent in data.get("entities", []) or []:
+        if "registrar" in (ent.get("roles") or []):
+            for item in (ent.get("vcardArray") or [None, []])[1]:
+                if item and item[0] == "fn":
+                    out["registrar"] = item[3]
+    return out
+
+
+def check_expiry(domain: str, client: httpx.Client, now: datetime | None = None) -> Finding:
+    now = now or datetime.now(timezone.utc)
+    f = Finding("domain_expiry", CAT, "Domain registration expiry", INFO, "critical", 3,
+                owner_fix="Renew your domain and turn on auto-renew — if it lapses, your website and email stop working.",
+                tech_fix="Enable auto-renew at the registrar and keep billing details current.")
+    try:
+        resp = client.get(RDAP_URL.format(domain), headers={"Accept": "application/rdap+json"}, timeout=10)
+        if resp.status_code != 200:
+            f.detail = f"Registration data unavailable (RDAP HTTP {resp.status_code})."
+            f.owner_fix = f.tech_fix = ""
+            return f
+        info = parse_rdap(resp.json())
+    except (httpx.HTTPError, ValueError) as e:
+        f.status, f.detail, f.owner_fix, f.tech_fix = ERROR, f"RDAP lookup failed: {e.__class__.__name__}", "", ""
+        return f
+    exp = info.get("expiration")
+    f.data = {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in info.items()}
+    if not exp:
+        f.detail = "Registry did not publish an expiry date."
+        f.owner_fix = f.tech_fix = ""
+        return f
+    days = (exp - now).days
+    f.data["days_left"] = days
+    if days < 0:
+        f.status, f.detail = FAIL, f"Domain registration expired {-days} days ago."
+    elif days < 30:
+        f.status, f.detail = FAIL, f"Domain expires in {days} days ({exp.date()})."
+    elif days < 60:
+        f.status, f.severity, f.detail = WARN, "high", f"Domain expires in {days} days ({exp.date()})."
+    else:
+        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, f"Registered until {exp.date()} ({days} days).", "", ""
+    if info.get("registrar"):
+        f.detail += f" Registrar: {info['registrar']}."
+    return f
+
+
+def run(r: DnsLookup, domain: str, client: httpx.Client) -> list[Finding]:
+    return [check_ns(r, domain), check_dnssec(r, domain), check_caa(r, domain), check_expiry(domain, client)]

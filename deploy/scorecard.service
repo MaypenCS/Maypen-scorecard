@@ -1,0 +1,19 @@
+[Unit]
+Description=Maypen Scorecard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=scorecard
+WorkingDirectory=/opt/maypen-scorecard
+EnvironmentFile=/opt/maypen-scorecard/.env
+ExecStart=/opt/maypen-scorecard/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8090 --proxy-headers
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/maypen-scorecard/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,46 @@
+/* Maypen Cybersecurity — brand tokens. Source of truth: maypen-cover.png.
+   Drop this file + fonts/ next to any page and use the variables/classes below. */
+@font-face{font-family:"Inter";font-weight:400;font-display:swap;src:url(fonts/inter-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Inter";font-weight:600;font-display:swap;src:url(fonts/inter-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"Inter";font-weight:700;font-display:swap;src:url(fonts/inter-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Inter";font-weight:800;font-display:swap;src:url(fonts/inter-latin-800-normal.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-weight:400;font-display:swap;src:url(fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-weight:500;font-display:swap;src:url(fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-weight:700;font-display:swap;src:url(fonts/jetbrains-mono-latin-700-normal.woff2) format("woff2")}
+
+:root{
+  --mp-bg:#070B10;        /* page background (near-black, NOT navy) */
+  --mp-surface:#0B1219;   /* logo tile, cards */
+  --mp-surface-2:#101924; /* raised / hover */
+  --mp-border:#1E2A36;    /* logo tile outline, card borders, rules */
+  --mp-steel:#33424F;     /* pen cap bar, subtle fills */
+  --mp-ink:#E6EDF3;       /* "may", headings, body text */
+  --mp-muted:#7D8B99;     /* "CYBERSECURITY", secondary text */
+  --mp-lime:#B6FF3B;      /* "pen", nib, primary accent & buttons */
+  --mp-cyan:#2DE2E6;      /* "$ prompt" tagline, terminal accents, links in code */
+  --mp-pass:#3BD17A; --mp-warn:#FFB224; --mp-fail:#FF5A5A;
+  --mp-sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mp-mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  --mp-radius:14px;
+}
+
+/* Page background used on the cover: faint 54px grid + lime glow top-right + teal glow bottom-left */
+.mp-backdrop{
+  background-color:var(--mp-bg);
+  background-image:
+    radial-gradient(900px 520px at 100% 0%, rgba(182,255,59,.07), transparent 70%),
+    radial-gradient(800px 500px at 0% 100%, rgba(45,226,230,.06), transparent 70%),
+    linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
+  background-size:auto,auto,54px 54px,54px 54px;
+}
+
+/* Lockup: <a class="mp-lockup"><img src="maypen-mark.svg"><img src="maypen-wordmark.png"></a> */
+.mp-lockup{display:inline-flex;align-items:center;gap:12px;text-decoration:none}
+.mp-lockup img:first-child{height:44px;width:44px}
+.mp-lockup img:last-child{height:40px;width:auto}
+
+/* Terminal prompt line, e.g. <p class="mp-prompt">think like an attacker. build the defense.</p> */
+.mp-prompt{font-family:var(--mp-mono);color:var(--mp-cyan)}
+.mp-prompt::before{content:"$ "}
+.mp-spaced{font-family:var(--mp-mono);letter-spacing:.42em;text-transform:uppercase;color:var(--mp-muted)}

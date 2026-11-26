@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Maypen Cybersecurity">
+  <rect x="1" y="1" width="98" height="98" rx="21" fill="#0B1219" stroke="#1E2A36" stroke-width="1.6"/>
+  <rect x="33.5" y="13.5" width="32.5" height="8.3" rx="2.4" fill="#33424F"/>
+  <path d="M29.6 26.4 H70.4 L76.4 51.4 L50.5 87.4 L24.2 51.4 Z" fill="#B6FF3B" stroke="#B6FF3B" stroke-width="1.4" stroke-linejoin="round"/>
+  <circle cx="50" cy="47.3" r="6.4" fill="#0B1219"/>
+  <rect x="48.5" y="47" width="3" height="36" rx="1.5" fill="#0B1219"/>
+</svg>

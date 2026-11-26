@@ -4,89 +4,148 @@ from __future__ import annotations
 from io import BytesIO
 from xml.sax.saxutils import escape
 
-from reportlab.graphics.shapes import Circle, Drawing, Rect, String
+from pathlib import Path
+
+from reportlab.graphics.shapes import Drawing, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table,
                                 TableStyle)
 
-NAVY = colors.HexColor("#0B1526")
-NAVY_2 = colors.HexColor("#15233B")
+ASSETS = Path(__file__).parent / "assets"
+FONTS = ASSETS / "fonts"
+
+# Brand tokens (see brand/BRAND.md — source of truth is the Maypen cover image)
+BG = colors.HexColor("#070B10")        # page/background near-black
+SURFACE = colors.HexColor("#0B1219")   # logo tile / cards
+BORDER = colors.HexColor("#1E2A36")
+STEEL = colors.HexColor("#33424F")
 LIME = colors.HexColor("#B6FF3B")
-INK = colors.HexColor("#1B2333")
-MUTED = colors.HexColor("#5B667A")
-RULE = colors.HexColor("#DDE3EC")
-STATUS_COL = {"pass": colors.HexColor("#2E9E5B"), "warn": colors.HexColor("#D08A00"),
-              "fail": colors.HexColor("#D23B3B"), "info": colors.HexColor("#5B667A"), "error": colors.HexColor("#5B667A")}
-GRADE_COL = {"A": "#2E9E5B", "B": "#6BAF2E", "C": "#D08A00", "D": "#E0661B", "F": "#D23B3B"}
+CYAN = colors.HexColor("#2DE2E6")
+BRAND_INK = colors.HexColor("#E6EDF3")
+BRAND_MUTED = colors.HexColor("#7D8B99")
+# Print-side colours for the white body of the report
+INK = colors.HexColor("#0B1219")
+MUTED = colors.HexColor("#56626F")
+RULE = colors.HexColor("#DCE2E8")
+TINT = colors.HexColor("#F1F4F7")
+STATUS_COL = {"pass": colors.HexColor("#2E9E5B"), "warn": colors.HexColor("#C98200"),
+              "fail": colors.HexColor("#D23B3B"), "info": MUTED, "error": MUTED}
+GRADE_COL = {"A": "#3BD17A", "B": "#8BD63B", "C": "#FFB224", "D": "#FF8A3D", "F": "#FF5A5A"}
 STATUS_LABEL = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "info": "INFO", "error": "N/A"}
+
+
+def _register_fonts() -> tuple[str, str, str, str, str]:
+    try:
+        for name, file in (("Inter", "inter-latin-400-normal"), ("Inter-SemiBold", "inter-latin-600-normal"),
+                           ("Inter-Bold", "inter-latin-700-normal"), ("Inter-ExtraBold", "inter-latin-800-normal"),
+                           ("JBMono", "jetbrains-mono-latin-400-normal"), ("JBMono-Medium", "jetbrains-mono-latin-500-normal")):
+            if name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(TTFont(name, str(FONTS / f"{file}.ttf")))
+        return "Inter", "Inter-Bold", "Inter-ExtraBold", "JBMono", "JBMono-Medium"
+    except Exception:  # fonts missing: fall back to built-ins rather than fail the report
+        return "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Courier", "Courier-Bold"
+
+
+SANS, SANS_B, SANS_XB, MONO, MONO_M = _register_fonts()
+_GLYPHS: set[int] | None = None
+
+
+def _clean(text: str) -> str:
+    """Swap characters the bundled Latin font subset lacks (e.g. arrows) for safe equivalents."""
+    global _GLYPHS
+    if _GLYPHS is None:
+        try:
+            _GLYPHS = set(pdfmetrics.getFont(SANS).face.charToGlyph.keys())
+        except Exception:
+            _GLYPHS = set()
+    text = (text or "").replace("\u2192", "\u203a").replace("\u2190", "\u2039")
+    if not _GLYPHS:
+        return text
+    return "".join(c if ord(c) < 128 or ord(c) in _GLYPHS else "?" for c in text)
+
 
 W, H = letter
 M = 0.6 * inch
+BAND = 1.0 * inch
 
 S = {
-    "h1": ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=15, leading=19, textColor=INK, spaceAfter=6),
-    "h2": ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=11.5, leading=15, textColor=INK, spaceBefore=10, spaceAfter=5),
-    "body": ParagraphStyle("body", fontName="Helvetica", fontSize=10.5, leading=14, textColor=INK),
-    "small": ParagraphStyle("small", fontName="Helvetica", fontSize=8.5, leading=11, textColor=MUTED),
-    "cell": ParagraphStyle("cell", fontName="Helvetica", fontSize=8.5, leading=11, textColor=INK),
-    "cellb": ParagraphStyle("cellb", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=INK),
-    **{f"st_{k}": ParagraphStyle(f"st_{k}", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=v)
+    "h1": ParagraphStyle("h1", fontName=SANS_XB, fontSize=16, leading=20, textColor=INK, spaceAfter=6),
+    "h2": ParagraphStyle("h2", fontName=SANS_B, fontSize=11.5, leading=15, textColor=INK, spaceBefore=10, spaceAfter=5),
+    "eyebrow": ParagraphStyle("eyebrow", fontName=MONO_M, fontSize=8.5, leading=11, textColor=colors.HexColor("#0E9C9F"), spaceAfter=2),
+    "body": ParagraphStyle("body", fontName=SANS, fontSize=10, leading=14, textColor=INK),
+    "small": ParagraphStyle("small", fontName=SANS, fontSize=8.5, leading=11, textColor=MUTED),
+    "cell": ParagraphStyle("cell", fontName=SANS, fontSize=8.5, leading=11.5, textColor=INK),
+    "cellb": ParagraphStyle("cellb", fontName=SANS_B, fontSize=8.5, leading=11.5, textColor=INK),
+    **{f"st_{k}": ParagraphStyle(f"st_{k}", fontName=MONO_M, fontSize=8, leading=11, textColor=v)
        for k, v in STATUS_COL.items()},
-    "fixn": ParagraphStyle("fixn", fontName="Helvetica-Bold", fontSize=10.5, leading=14, textColor=NAVY, alignment=TA_CENTER),
+    "fixn": ParagraphStyle("fixn", fontName=SANS_XB, fontSize=10.5, leading=14, textColor=BG, alignment=TA_CENTER),
 }
 
 
 def _p(text: str, style: str = "body") -> Paragraph:
-    return Paragraph(escape(text or ""), S[style])
+    return Paragraph(escape(_clean(text)), S[style])
 
 
 def _chrome(scan: dict):
+    mark = ASSETS / "maypen-mark-512.png"
+    word = ASSETS / "maypen-wordmark.png"
+
     def draw(canvas, doc):
         canvas.saveState()
-        canvas.setFillColor(NAVY)
-        canvas.rect(0, H - 0.95 * inch, W, 0.95 * inch, stroke=0, fill=1)
-        canvas.setFillColor(LIME)
-        canvas.rect(0, H - 0.95 * inch, W, 3, stroke=0, fill=1)
-        canvas.setFont("Helvetica-Bold", 22)
-        canvas.drawString(M, H - 0.52 * inch, "maypen")
-        canvas.setFont("Helvetica", 7.5)
-        canvas.setFillColor(colors.white)
-        canvas.drawString(M + 1, H - 0.70 * inch, "C Y B E R S E C U R I T Y")
-        canvas.setFont("Helvetica-Bold", 11)
-        canvas.drawRightString(W - M, H - 0.48 * inch, "Security Scorecard")
-        canvas.setFont("Helvetica", 9)
-        canvas.setFillColor(colors.HexColor("#C9D3E3"))
-        when = scan["scanned_at"][:10]
-        canvas.drawRightString(W - M, H - 0.68 * inch, f"{scan['domain']}  ·  {when}")
+        # Header band — brand backdrop with the real logo files
+        canvas.setFillColor(BG)
+        canvas.rect(0, H - BAND, W, BAND, stroke=0, fill=1)
+        canvas.setStrokeColor(BORDER)
+        canvas.setLineWidth(0.6)
+        canvas.line(0, H - BAND, W, H - BAND)
+        lh = 0.62 * inch
+        y = H - BAND + (BAND - lh) / 2
+        if mark.exists() and word.exists():
+            canvas.drawImage(str(mark), M, y, lh, lh, mask="auto")
+            wh = lh * 0.74
+            canvas.drawImage(str(word), M + lh + 0.16 * inch, y + (lh - wh) / 2 + 1, wh * 412 / 142, wh, mask="auto")
+        canvas.setFont(SANS_B, 12)
+        canvas.setFillColor(BRAND_INK)
+        canvas.drawRightString(W - M, H - 0.45 * inch, "Security Scorecard")
+        canvas.setFont(MONO, 8.5)
+        canvas.setFillColor(CYAN)
+        canvas.drawRightString(W - M, H - 0.64 * inch, f"$ {scan['domain']} \u00b7 {scan['scanned_at'][:10]}")
+        # Footer
         canvas.setStrokeColor(RULE)
         canvas.line(M, 0.62 * inch, W - M, 0.62 * inch)
-        canvas.setFont("Helvetica", 7.5)
+        canvas.setFont(SANS, 7.5)
         canvas.setFillColor(MUTED)
         canvas.drawString(M, 0.46 * inch, "Passive external check of public DNS, email and website settings only. "
                                           "Not a penetration test and not a guarantee against breaches.")
-        canvas.drawString(M, 0.32 * inch, "Maypen Cybersecurity  ·  @MaypenCS  ·  maypencs.net")
+        canvas.setFont(MONO, 7.5)
+        canvas.drawString(M, 0.32 * inch, "$ think like an attacker. build the defense.   @MaypenCS \u00b7 maypencs.net")
         canvas.drawRightString(W - M, 0.32 * inch, f"page {doc.page}")
         canvas.restoreState()
     return draw
 
 
 def _grade_badge(scan: dict) -> Drawing:
-    d = Drawing(1.7 * inch, 1.7 * inch)
+    """Grade shown on a tile styled like the Maypen logo tile."""
+    s = 1.6 * inch
+    d = Drawing(s + 4, s + 4)
     c = colors.HexColor(GRADE_COL[scan["grade"]])
-    cx = cy = 0.85 * inch
-    d.add(Circle(cx, cy, 0.8 * inch, fillColor=NAVY, strokeColor=c, strokeWidth=5))
-    d.add(String(cx, cy - 6, scan["grade"], fontName="Helvetica-Bold", fontSize=48, fillColor=LIME, textAnchor="middle"))
-    d.add(String(cx, cy - 32, f"{scan['score']} / 100", fontName="Helvetica", fontSize=10, fillColor=colors.white, textAnchor="middle"))
+    d.add(Rect(2, 2, s, s, rx=0.34 * inch, ry=0.34 * inch, fillColor=SURFACE, strokeColor=BORDER, strokeWidth=1.5))
+    d.add(Rect(2 + s * 0.33, 2 + s * 0.80, s * 0.34, s * 0.075, rx=2, ry=2, fillColor=STEEL, strokeColor=None))
+    d.add(String(2 + s / 2, 2 + s * 0.36, scan["grade"], fontName=SANS_XB, fontSize=52, fillColor=LIME, textAnchor="middle"))
+    d.add(Rect(2 + s * 0.2, 2 + s * 0.2, s * 0.6, 3, fillColor=c, strokeColor=None))
+    d.add(String(2 + s / 2, 2 + s * 0.09, f"{scan['score']} / 100", fontName=MONO, fontSize=9, fillColor=BRAND_MUTED, textAnchor="middle"))
     return d
 
 
 def _bar(score: int | None, width: float = 2.6 * inch) -> Drawing:
     d = Drawing(width, 12)
-    d.add(Rect(0, 2, width, 8, fillColor=colors.HexColor("#EEF2F7"), strokeColor=None))
+    d.add(Rect(0, 2, width, 8, fillColor=TINT, strokeColor=None))
     if score is not None:
         col = colors.HexColor(GRADE_COL[next(g for cut, g in [(90, "A"), (80, "B"), (70, "C"), (60, "D"), (0, "F")] if score >= cut)])
         d.add(Rect(0, 2, max(2, width * score / 100), 8, fillColor=col, strokeColor=None))
@@ -108,7 +167,7 @@ def _summary_text(scan: dict) -> str:
 
 def build_pdf(scan: dict) -> bytes:
     buf = BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=M, rightMargin=M, topMargin=1.2 * inch,
+    doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=M, rightMargin=M, topMargin=1.3 * inch,
                             bottomMargin=0.85 * inch, title=f"Security Scorecard — {scan['domain']}",
                             author="Maypen Cybersecurity")
     story = []
@@ -120,7 +179,7 @@ def build_pdf(scan: dict) -> bytes:
         cat_rows.append([_p(c["label"], "cellb"), _bar(sc), _p("—" if sc is None else f"{sc}  ({c['grade']})", "cell")])
     cats = Table(cat_rows, colWidths=[1.45 * inch, 2.75 * inch, 0.75 * inch])
     cats.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
-    right = [_p(f"Results for {scan['domain']}", "h1"), _p(_summary_text(scan)), Spacer(1, 8), cats]
+    right = [_p("$ scorecard --passive", "eyebrow"), _p(f"Results for {scan['domain']}", "h1"), _p(_summary_text(scan)), Spacer(1, 8), cats]
     top = Table([[_grade_badge(scan), right]], colWidths=[1.95 * inch, None])
     top.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (0, 0), 0)]))
     story += [top, Spacer(1, 10), _p("Your priority fixes", "h2")]
@@ -135,7 +194,7 @@ def build_pdf(scan: dict) -> bytes:
         t = Table(rows, colWidths=[0.35 * inch, None, 0.55 * inch])
         style = [("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 0), (-1, -2), 0.5, RULE),
                  ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                 ("BACKGROUND", (0, 0), (0, -1), LIME)]
+                 ("BACKGROUND", (0, 0), (0, -1), LIME), ("TEXTCOLOR", (0, 0), (0, -1), BG)]
         t.setStyle(TableStyle(style))
         story.append(t)
         if len(scan["plan"]) > 6:
@@ -160,13 +219,13 @@ def build_pdf(scan: dict) -> bytes:
         if not items:
             continue
         rows = [[_p("Status", "cellb"), _p("Check", "cellb"), _p("Finding / fix", "cellb")]]
-        style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EEF2F7")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        style = [("BACKGROUND", (0, 0), (-1, 0), TINT), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                  ("LINEBELOW", (0, 0), (-1, -1), 0.4, RULE), ("TOPPADDING", (0, 0), (-1, -1), 4),
                  ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
         for f in items:
             body = [_p(f["detail"], "cell")]
             if f["status"] in ("fail", "warn") and f["tech_fix"]:
-                body.append(Paragraph("<b>Fix:</b> " + escape(f["tech_fix"]), S["cell"]))
+                body.append(Paragraph(f'<font name="{SANS_B}" color="#0E7F82">Fix \u203a</font> ' + escape(_clean(f["tech_fix"])), S["cell"]))
             rows.append([_p(STATUS_LABEL[f["status"]], f"st_{f['status']}"), _p(f["title"], "cell"), body])
         t = Table(rows, colWidths=[0.55 * inch, 1.7 * inch, None], repeatRows=1)
         t.setStyle(TableStyle(style))

@@ -42,12 +42,13 @@ STATUS_LABEL = {"pass": "PASS", "warn": "WARN", "fail": "FAIL", "info": "INFO", 
 
 def _register_fonts() -> tuple[str, str, str, str, str]:
     try:
-        for name, file in (("Inter", "inter-latin-400-normal"), ("Inter-SemiBold", "inter-latin-600-normal"),
-                           ("Inter-Bold", "inter-latin-700-normal"), ("Inter-ExtraBold", "inter-latin-800-normal"),
+        for name, file in (("SpaceGrotesk", "space-grotesk-latin-400-normal"),
+                           ("SpaceGrotesk-Medium", "space-grotesk-latin-500-normal"),
+                           ("SpaceGrotesk-Bold", "space-grotesk-latin-700-normal"),
                            ("JBMono", "jetbrains-mono-latin-400-normal"), ("JBMono-Medium", "jetbrains-mono-latin-500-normal")):
             if name not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(TTFont(name, str(FONTS / f"{file}.ttf")))
-        return "Inter", "Inter-Bold", "Inter-ExtraBold", "JBMono", "JBMono-Medium"
+        return "SpaceGrotesk", "SpaceGrotesk-Bold", "SpaceGrotesk-Bold", "JBMono", "JBMono-Medium"
     except Exception:  # fonts missing: fall back to built-ins rather than fail the report
         return "Helvetica", "Helvetica-Bold", "Helvetica-Bold", "Courier", "Courier-Bold"
 

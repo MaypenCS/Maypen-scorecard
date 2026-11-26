@@ -1,9 +1,8 @@
 /* Maypen Cybersecurity — brand tokens. Source of truth: maypen-cover.png.
    Drop this file + fonts/ next to any page and use the variables/classes below. */
-@font-face{font-family:"Inter";font-weight:400;font-display:swap;src:url(fonts/inter-latin-400-normal.woff2) format("woff2")}
-@font-face{font-family:"Inter";font-weight:600;font-display:swap;src:url(fonts/inter-latin-600-normal.woff2) format("woff2")}
-@font-face{font-family:"Inter";font-weight:700;font-display:swap;src:url(fonts/inter-latin-700-normal.woff2) format("woff2")}
-@font-face{font-family:"Inter";font-weight:800;font-display:swap;src:url(fonts/inter-latin-800-normal.woff2) format("woff2")}
+@font-face{font-family:"Space Grotesk";font-weight:400;font-display:swap;src:url(fonts/space-grotesk-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"Space Grotesk";font-weight:500;font-display:swap;src:url(fonts/space-grotesk-latin-500-normal.woff2) format("woff2")}
+@font-face{font-family:"Space Grotesk";font-weight:700;font-display:swap;src:url(fonts/space-grotesk-latin-700-normal.woff2) format("woff2")}
 @font-face{font-family:"JetBrains Mono";font-weight:400;font-display:swap;src:url(fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2")}
 @font-face{font-family:"JetBrains Mono";font-weight:500;font-display:swap;src:url(fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2")}
 @font-face{font-family:"JetBrains Mono";font-weight:700;font-display:swap;src:url(fonts/jetbrains-mono-latin-700-normal.woff2) format("woff2")}
@@ -19,7 +18,7 @@
   --mp-lime:#B6FF3B;      /* "pen", nib, primary accent & buttons */
   --mp-cyan:#2DE2E6;      /* "$ prompt" tagline, terminal accents, links in code */
   --mp-pass:#3BD17A; --mp-warn:#FFB224; --mp-fail:#FF5A5A;
-  --mp-sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mp-sans:"Space Grotesk",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mp-mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
   --mp-radius:14px;
 }

@@ -82,7 +82,7 @@ Then publish it as `scorecard.maypencs.net` through a Cloudflare Tunnel (`cloudf
 
 ## Brand
 
-All UI, the PDF report and graphics use the Maypen brand kit in [`brand/`](brand/BRAND.md): the logo mark (SVG/PNG), wordmark images, colour tokens, the Inter and JetBrains Mono fonts, and the `$ think like an attacker. build the defense.` tagline. Reuse that folder in every Maypen project rather than recreating the logo.
+All UI, the PDF report and graphics use the Maypen brand kit in [`brand/`](brand/BRAND.md): the logo mark (SVG/PNG), wordmark images, colour tokens, the Space Grotesk and JetBrains Mono fonts, and the `$ think like an attacker. build the defense.` tagline. Reuse that folder in every Maypen project rather than recreating the logo.
 
 ## License
 

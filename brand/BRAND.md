@@ -36,11 +36,13 @@
 
 ## Type
 
-- **Inter** (400 / 600 / 700 / 800): headings and body text
-- **JetBrains Mono** (400 / 500 / 700): the tagline, `$` prompt lines, eyebrows, code, and letter-spaced `C Y B E R S E C U R I T Y`-style labels
+- **Space Grotesk** (400 / 500 / 700): headings (700) and body text, as used on maypencs.net
+- **JetBrains Mono** (400 / 500 / 700): buttons, nav links, `// SECTION` kickers, `$` prompt lines, code, and letter-spaced `C Y B E R S E C U R I T Y`-style labels
 - **Tagline:** `$ think like an attacker. build the defense.` in JetBrains Mono, cyan, lowercase, with the `$` included
 
 Both fonts are under the SIL Open Font License; the license files are in `fonts/`.
+
+**Live reference:** maypencs.net and its `/style.css` use these exact tokens. Any new web page on maypencs.net should link `/style.css` and reuse its header, `.kicker`, `.btn`, `.card` and `.foot` markup.
 
 ## Handles
 

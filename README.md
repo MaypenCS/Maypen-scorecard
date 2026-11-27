@@ -59,6 +59,7 @@ Tests run fully offline because DNS and HTTP are mocked: `pip install pytest && 
 | `SCORECARD_RATE_LIMIT` | `5` | New scans per IP per hour |
 | `SCORECARD_CACHE_MIN` | `60` | Minutes to reuse a domain's result |
 | `SCORECARD_RETENTION_D` | `30` | Days to keep scans |
+| `SCORECARD_STATS_PASSWORD` | *(unset)* | Turns on the private `/stats` page (browser login, any username). Anonymous counts only: visits, scans, PDFs and traffic source (`utm_source` or referrer). No IPs or domains. |
 
 ## Deploying (Linux + Cloudflare)
 

@@ -8,18 +8,22 @@ Env:
   SCORECARD_RATE_LIMIT    new scans per IP per hour (default 5)
   SCORECARD_CACHE_MIN     reuse a domain's result for N minutes (default 60)
   SCORECARD_RETENTION_D   delete scans older than N days (default 30)
+  SCORECARD_STATS_PASSWORD  enables the private /stats page (HTTP basic auth, any username)
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import re
+import secrets
 import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -28,6 +32,7 @@ from scorecard.engine import BlockedTarget, scan
 from scorecard.net import InvalidDomain, normalize_domain
 from scorecard.report_pdf import build_pdf
 
+from . import stats_page
 from .store import Store
 
 STATIC = Path(__file__).parent / "static"
@@ -37,7 +42,9 @@ TRUST_PROXY = os.environ.get("SCORECARD_TRUST_PROXY") == "1"
 RATE = int(os.environ.get("SCORECARD_RATE_LIMIT", "5"))
 CACHE = timedelta(minutes=int(os.environ.get("SCORECARD_CACHE_MIN", "60")))
 RETENTION = timedelta(days=int(os.environ.get("SCORECARD_RETENTION_D", "30")))
+STATS_PASSWORD = os.environ.get("SCORECARD_STATS_PASSWORD", "")
 MAX_CONCURRENT = 3
+SRC_RE = re.compile(r"[^a-z0-9._-]")
 
 app = FastAPI(title="Maypen Scorecard", version=__version__, docs_url=None, redoc_url=None)
 store = Store(DB)
@@ -61,6 +68,18 @@ async def security_headers(request: Request, call_next):
 class ScanRequest(BaseModel):
     domain: str = Field(..., max_length=300)
     refresh: bool = False
+    source: str = Field("", max_length=64)
+
+
+class HitRequest(BaseModel):
+    kind: str = Field(..., max_length=16)
+    source: str = Field("", max_length=64)
+
+
+def clean_source(raw: str | None) -> str:
+    """Normalise a utm_source / referrer label to a short safe token."""
+    s = SRC_RE.sub("", (raw or "").strip().lower())[:32]
+    return s or "direct"
 
 
 def client_id(request: Request) -> str:
@@ -84,6 +103,7 @@ def create_scan(body: ScanRequest, request: Request):
     if not body.refresh:
         cached = store.recent_for_domain(domain, CACHE)
         if cached:
+            store.log_event("cached", clean_source(body.source), cached.get("grade"))
             return {**cached, "cached": True}
     who = client_id(request)
     if store.count_by_requester(who, timedelta(hours=1)) >= RATE:
@@ -99,6 +119,7 @@ def create_scan(body: ScanRequest, request: Request):
     finally:
         slots.release()
     sid = store.save(result, who)
+    store.log_event("scan", clean_source(body.source), result.get("grade"))
     return {"id": sid, **result, "cached": False}
 
 
@@ -119,12 +140,44 @@ def get_scan(sid: str):
     return _load(sid)
 
 
+@app.post("/api/hit", status_code=204)
+def hit(body: HitRequest):
+    """Anonymous page-visit counter (sent once per tab session by app.js)."""
+    if body.kind == "visit":
+        store.log_event("visit", clean_source(body.source))
+    return Response(status_code=204)
+
+
 @app.get("/api/scan/{sid}/report.pdf")
-def get_pdf(sid: str):
+def get_pdf(sid: str, src: str = ""):
     res = _load(sid)
+    store.log_event("pdf", clean_source(src))
     fname = f"maypen-scorecard-{res['domain']}-{res['scanned_at'][:10]}.pdf"
     return Response(build_pdf(res), media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+def _stats_authorised(request: Request) -> bool:
+    auth = request.headers.get("authorization", "")
+    if not auth.lower().startswith("basic "):
+        return False
+    try:
+        _, _, pw = base64.b64decode(auth[6:]).decode().partition(":")
+    except Exception:
+        return False
+    return secrets.compare_digest(pw.encode(), STATS_PASSWORD.encode())
+
+
+@app.get("/stats")
+def stats(request: Request):
+    if not STATS_PASSWORD:
+        raise HTTPException(404, "Not found")
+    if not _stats_authorised(request):
+        time.sleep(1)   # slow down guessing
+        return Response("Authentication required", status_code=401,
+                        headers={"WWW-Authenticate": 'Basic realm="Maypen stats", charset="UTF-8"'})
+    html = stats_page.render(store.stats(30), __version__)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
 
 
 @app.get("/")

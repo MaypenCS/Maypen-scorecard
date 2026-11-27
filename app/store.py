@@ -18,7 +18,17 @@ CREATE TABLE IF NOT EXISTS scans (
 );
 CREATE INDEX IF NOT EXISTS scans_domain ON scans(domain, created_at);
 CREATE INDEX IF NOT EXISTS scans_req ON scans(requester, created_at);
+-- Anonymous usage counters for the private /stats page: no IP, no domain, no user id.
+CREATE TABLE IF NOT EXISTS events (
+    created_at TEXT NOT NULL,
+    kind TEXT NOT NULL,           -- visit | scan | cached | pdf
+    source TEXT NOT NULL,         -- utm_source or referrer family, e.g. facebook, google, direct
+    grade TEXT
+);
+CREATE INDEX IF NOT EXISTS events_t ON events(created_at);
 """
+
+EVENT_KINDS = ("visit", "scan", "cached", "pdf")
 
 
 class Store:
@@ -62,9 +72,44 @@ class Store:
             return self._db.execute("SELECT COUNT(*) FROM scans WHERE requester=? AND created_at>=?",
                                     (requester, since)).fetchone()[0]
 
+    def log_event(self, kind: str, source: str, grade: str | None = None) -> None:
+        if kind not in EVENT_KINDS:
+            return
+        with self._lock:
+            self._db.execute("INSERT INTO events VALUES (?,?,?,?)", (self._now().isoformat(), kind, source, grade))
+            self._db.commit()
+
+    def stats(self, days: int = 30) -> dict:
+        """Aggregates for the stats page. Days are UTC calendar days."""
+        now = self._now()
+        since = (now - timedelta(days=days)).isoformat()
+        with self._lock:
+            q = self._db.execute
+            def totals(delta):
+                rows = q("SELECT kind, COUNT(*) FROM events WHERE created_at>=? GROUP BY kind",
+                         ((now - delta).isoformat(),)).fetchall()
+                return {k: 0 for k in EVENT_KINDS} | {r[0]: r[1] for r in rows}
+            out = {"day": totals(timedelta(days=1)), "week": totals(timedelta(days=7)), "month": totals(timedelta(days=days))}
+            daily = {}
+            for d, k, n in q("SELECT substr(created_at,1,10), kind, COUNT(*) FROM events WHERE created_at>=? "
+                             "GROUP BY 1,2", (since,)).fetchall():
+                daily.setdefault(d, {x: 0 for x in EVENT_KINDS})[k] = n
+            out["daily"] = [(d, daily.get(d, {x: 0 for x in EVENT_KINDS})) for d in
+                            ((now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(min(days, 14)))]
+            sources = {}
+            for src, k, n in q("SELECT source, kind, COUNT(*) FROM events WHERE created_at>=? GROUP BY 1,2",
+                               (since,)).fetchall():
+                sources.setdefault(src, {x: 0 for x in EVENT_KINDS})[k] = n
+            out["sources"] = sorted(sources.items(), key=lambda kv: -(kv[1]["visit"] + kv[1]["scan"]))
+            out["grades"] = dict(q("SELECT grade, COUNT(*) FROM events WHERE kind='scan' AND grade IS NOT NULL "
+                                   "AND created_at>=? GROUP BY grade", (since,)).fetchall())
+        return out
+
     def purge(self, older_than: timedelta) -> int:
         cutoff = (self._now() - older_than).isoformat()
         with self._lock:
             n = self._db.execute("DELETE FROM scans WHERE created_at<?", (cutoff,)).rowcount
+            ev_cut = (self._now() - timedelta(days=400)).isoformat()
+            self._db.execute("DELETE FROM events WHERE created_at<?", (ev_cut,))
             self._db.commit()
         return n

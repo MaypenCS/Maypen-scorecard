@@ -15,6 +15,25 @@
     return n;
   }
 
+  // Anonymous traffic source: utm_source if the link was tagged, else the referrer family.
+  const SOURCE = (() => {
+    const utm = new URLSearchParams(location.search).get("utm_source");
+    if (utm) return utm;
+    let ref = "";
+    try { ref = document.referrer ? new URL(document.referrer).hostname : ""; } catch (_) {}
+    if (!ref || ref === location.hostname) return "direct";
+    for (const [k, v] of [["facebook", "facebook"], ["fb.", "facebook"], ["instagram", "instagram"], ["google", "google"],
+                          ["bing", "bing"], ["duckduckgo", "duckduckgo"], ["linkedin", "linkedin"], ["t.co", "x"],
+                          ["maypencs.net", "maypencs.net"], ["github", "github"]]) if (ref.includes(k)) return v;
+    return "other-site";
+  })();
+  (() => {
+    let seen = false;
+    try { seen = sessionStorage.getItem("mp_seen") === "1"; sessionStorage.setItem("mp_seen", "1"); } catch (_) {}
+    if (!seen) fetch("/api/hit", { method: "POST", headers: { "Content-Type": "application/json" },
+                                   body: JSON.stringify({ kind: "visit", source: SOURCE }) }).catch(() => {});
+  })();
+
   let ticker;
   function startSteps() {
     const box = $("steps"); box.replaceChildren();
@@ -31,7 +50,7 @@
     startSteps();
     try {
       const r = await fetch("/api/scan", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain, source: SOURCE }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || `Scan failed (${r.status})`);
@@ -64,7 +83,7 @@
         s == null ? "—" : String(s));
     }));
 
-    $("pdf").href = `/api/scan/${d.id}/report.pdf`;
+    $("pdf").href = `/api/scan/${d.id}/report.pdf?src=${encodeURIComponent(SOURCE)}`;
 
     const plan = d.plan.slice(0, 8);
     $("plan").replaceChildren(...(plan.length ? plan.map((p) =>

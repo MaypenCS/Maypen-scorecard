@@ -5,7 +5,7 @@ from ..models import Finding, PASS, WARN, FAIL, INFO, ERROR
 from ..net import DnsLookup, DnsError
 
 CAT = "email"
-DKIM_SELECTORS = ["google", "selector1", "selector2", "default", "k1", "k2", "s1", "s2",
+DKIM_SELECTORS = ["s1-ionos", "s2-ionos", "google", "selector1", "selector2", "default", "k1", "k2", "s1", "s2",
                   "dkim", "mail", "smtp", "mxvault", "ionos", "zoho", "protonmail", "fm1", "everlytickey1"]
 
 

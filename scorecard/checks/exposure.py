@@ -5,6 +5,7 @@ Fully passive — we read public CT logs and never contact the subdomains themse
 from __future__ import annotations
 
 import re
+import time
 
 import httpx
 
@@ -27,15 +28,43 @@ def parse_ct(entries: list[dict], domain: str) -> list[str]:
     return sorted(names)
 
 
+CERTSPOTTER_URL = "https://api.certspotter.com/v1/issuances"
+
+
+def _crtsh(domain: str, client: httpx.Client) -> list[str]:
+    last: Exception | None = None
+    for attempt in range(3):  # crt.sh is busy and often answers 502/503 on the first try
+        try:
+            resp = client.get(CRT_URL, params={"q": f"%.{domain}", "output": "json", "exclude": "expired"},
+                              timeout=25, follow_redirects=True)
+            resp.raise_for_status()
+            return parse_ct(resp.json(), domain)
+        except (httpx.HTTPError, ValueError) as e:
+            last = e
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+    raise last or RuntimeError("crt.sh failed")
+
+
+def _certspotter(domain: str, client: httpx.Client) -> list[str]:
+    resp = client.get(CERTSPOTTER_URL, params={"domain": domain, "include_subdomains": "true", "expand": "dns_names"},
+                      timeout=20, follow_redirects=True)
+    resp.raise_for_status()
+    return parse_ct([{"name_value": "\n".join(i.get("dns_names", []))} for i in resp.json()], domain)
+
+
 def check_ct(domain: str, client: httpx.Client) -> Finding:
     f = Finding("ct_subdomains", CAT, "Subdomains in public certificate logs", INFO, "medium", 3)
-    try:
-        resp = client.get(CRT_URL, params={"q": f"%.{domain}", "output": "json", "exclude": "expired"}, timeout=25)
-        resp.raise_for_status()
-        names = parse_ct(resp.json(), domain)
-    except (httpx.HTTPError, ValueError) as e:
+    names = None
+    for source in (_crtsh, _certspotter):
+        try:
+            names = source(domain, client)
+            break
+        except (httpx.HTTPError, ValueError, RuntimeError):
+            continue
+    if names is None:
         f.status, f.weight = ERROR, 0
-        f.detail = f"Certificate Transparency lookup unavailable ({e.__class__.__name__}); try again later."
+        f.detail = "Certificate Transparency logs were unavailable (crt.sh and Cert Spotter); try again later."
         return f
     risky = [n for n in names if n not in (domain, f"www.{domain}") and RISKY.search(n.removesuffix("." + domain))]
     f.data = {"count": len(names), "subdomains": names[:100], "risky": risky[:50]}

@@ -178,3 +178,29 @@ def test_scoring_and_cap():
     s2 = score(fs)
     assert s2["score"] <= 69 and s2["capped_by"] == ["d"]
     assert remediation_plan(fs)[0]["id"] == "d"
+
+
+# ---------- fixes from the first live scan ----------
+
+def test_rdap_follows_redirect():
+    def h(req):
+        if req.url.host == "rdap.org":
+            return httpx.Response(302, headers={"location": "https://rdap.registry.test/domain/ex.ca"})
+        return httpx.Response(200, json={"events": [{"eventAction": "expiration", "eventDate": "2030-01-01T00:00:00Z"}]})
+    f = dns_domain.check_expiry("ex.ca", httpx.Client(transport=httpx.MockTransport(h)))
+    assert f.status == "pass"
+
+
+def test_ct_falls_back_to_certspotter(monkeypatch):
+    monkeypatch.setattr(exposure.time, "sleep", lambda s: None)
+    def h(req):
+        if req.url.host == "crt.sh":
+            return httpx.Response(503)
+        return httpx.Response(200, json=[{"dns_names": ["ex.ca", "admin.ex.ca"]}])
+    f = exposure.check_ct("ex.ca", httpx.Client(transport=httpx.MockTransport(h)))
+    assert f.status == "warn" and f.data["risky"] == ["admin.ex.ca"]
+
+
+def test_ionos_dkim_selector():
+    r = FakeResolver({("s1-ionos._domainkey.ex.ca", "CNAME"): ["s1.dkim.ionos.com."]})
+    assert mail.check_dkim(r, "ex.ca").status == "pass"

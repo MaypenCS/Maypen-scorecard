@@ -87,7 +87,8 @@ def check_expiry(domain: str, client: httpx.Client, now: datetime | None = None)
                 owner_fix="Renew your domain and turn on auto-renew — if it lapses, your website and email stop working.",
                 tech_fix="Enable auto-renew at the registrar and keep billing details current.")
     try:
-        resp = client.get(RDAP_URL.format(domain), headers={"Accept": "application/rdap+json"}, timeout=10)
+        resp = client.get(RDAP_URL.format(domain), headers={"Accept": "application/rdap+json"}, timeout=12,
+                          follow_redirects=True)
         if resp.status_code != 200:
             f.detail = f"Registration data unavailable (RDAP HTTP {resp.status_code})."
             f.owner_fix = f.tech_fix = ""

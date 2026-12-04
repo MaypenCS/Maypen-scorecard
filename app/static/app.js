@@ -98,6 +98,7 @@
       for (const f of items) {
         const body = el("div", {}, el("b", {}, f.title), el("div", { class: "d" }, f.detail));
         if ((f.status === "fail" || f.status === "warn") && f.tech_fix) body.append(el("div", { class: "fix" }, f.tech_fix));
+        else if (f.status === "info" && f.tech_fix) body.append(el("div", { class: "fix" }, "Next step: " + f.tech_fix));
         det.append(el("div", { class: "f" }, el("span", { class: "tag " + f.status }, LABEL[f.status]), body));
       }
       return det;

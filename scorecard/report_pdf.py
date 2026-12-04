@@ -166,6 +166,21 @@ def _summary_text(scan: dict) -> str:
     return txt
 
 
+def _pq_summary(scan: dict) -> list:
+    """Short owner-level line about post-quantum readiness (informational, not graded)."""
+    pq = next((f for f in scan["findings"] if f["id"] == "pq_kex"), None)
+    if not pq or not pq.get("data", {}).get("summary"):
+        return []
+    d = pq["data"]
+    bits = [d["summary"]]
+    tech = ", ".join(x for x in (d.get("tls_version"), d.get("group") and f"key exchange {d['group']}",
+                                  d.get("cert_signature") and f"certificate {d['cert_signature']}") if x)
+    if tech:
+        bits.append(f"({tech}.)")
+    bits.append("Informational: this does not affect your grade.")
+    return [Spacer(1, 6), _p("Post-quantum readiness", "h2"), _p(" ".join(bits))]
+
+
 def build_pdf(scan: dict) -> bytes:
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=M, rightMargin=M, topMargin=1.3 * inch,
@@ -208,6 +223,7 @@ def build_pdf(scan: dict) -> bytes:
               _p("Email anti-spoofing (SPF, DKIM, DMARC), website encryption and certificates, browser security headers, "
                  "DNS and domain registration health, and hostnames visible in public certificate logs. Everything was read "
                  "from public sources the same way any visitor or email server would see it — nothing was attacked or logged into."),
+              *_pq_summary(scan),
               Spacer(1, 8),
               _p("Want this checked every month, with an alert when something changes? Ask about Maypen monitoring — admin@maypencs.net", "small")]
 
@@ -227,6 +243,8 @@ def build_pdf(scan: dict) -> bytes:
             body = [_p(f["detail"], "cell")]
             if f["status"] in ("fail", "warn") and f["tech_fix"]:
                 body.append(Paragraph(f'<font name="{SANS_B}" color="#0E7F82">Fix \u203a</font> ' + escape(_clean(f["tech_fix"])), S["cell"]))
+            if f["status"] == "info" and f["tech_fix"]:
+                body.append(Paragraph(f'<font name="{SANS_B}" color="#0E7F82">Next step ›</font> ' + escape(_clean(f["tech_fix"])), S["cell"]))
             rows.append([_p(STATUS_LABEL[f["status"]], f"st_{f['status']}"), _p(f["title"], "cell"), body])
         t = Table(rows, colWidths=[0.55 * inch, 1.7 * inch, None], repeatRows=1)
         t.setStyle(TableStyle(style))

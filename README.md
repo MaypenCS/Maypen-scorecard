@@ -11,7 +11,7 @@ Part of the [Maypen Cybersecurity](https://maypencs.net) arsenal · [@MaypenCS](
 | Category (weight) | Checks |
 |---|---|
 | **Email security** (35) | MX · SPF (syntax, `+all`, duplicate records, recursive 10-lookup limit) · DMARC policy, pct and `rua` reporting · DKIM on common selectors · MTA-STS · TLS-RPT |
-| **Website & TLS** (35) | Certificate validity, trust, expiry and self-signed status for the apex and `www` · negotiated TLS version · TLS 1.0/1.1 acceptance · HTTP→HTTPS redirect · HSTS · CSP · clickjacking · nosniff · Referrer-Policy · Server/X-Powered-By version leaks · `security.txt` |
+| **Website & TLS** (35) | Certificate validity, trust, expiry and self-signed status for the apex and `www` · negotiated TLS version · TLS 1.0/1.1 acceptance · HTTP→HTTPS redirect · HSTS · CSP · clickjacking · nosniff · Referrer-Policy · Server/X-Powered-By version leaks · `security.txt` · **post-quantum key exchange** (informational, not graded: one ordinary TLS 1.3 ClientHello offering the hybrid `X25519MLKEM768` group; reports the group the server picks, the TLS version and the certificate signature algorithm) |
 | **DNS & domain** (20) | Nameserver redundancy · DNSSEC (DS at parent) · CAA · registration expiry and registrar via RDAP |
 | **Public exposure** (10) | Hostnames in Certificate Transparency logs (crt.sh), with admin/dev/VPN/backup-style names flagged |
 

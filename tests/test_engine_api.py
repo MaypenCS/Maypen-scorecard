@@ -35,9 +35,12 @@ def fake_tls(monkeypatch):
     from datetime import datetime, timedelta, timezone
     now = datetime.now(timezone.utc)
     cert = {"subject": "acme.ca", "issuer": "Let's Encrypt", "not_after": now + timedelta(days=70),
-            "not_before": now, "sans": ["acme.ca"], "self_signed": False}
+            "not_before": now, "sans": ["acme.ca"], "self_signed": False,
+            "sig_alg": "ecdsa-with-SHA256", "key": "EC secp256r1"}
     monkeypatch.setattr(tls, "probe", lambda ip, host: {"ok": True, "version": "TLSv1.3", "cert": cert, "error": None})
     monkeypatch.setattr(tls, "legacy_tls_accepted", lambda ip, host: False)
+    monkeypatch.setattr(tls.pqc, "probe", lambda ip, host: {"ok": True, "version": "TLSv1.3", "group": "x25519",
+                                                           "pq": False, "hrr": False, "error": None})
 
 
 def run_scan(domain="acme.ca", records=RECORDS):
@@ -51,6 +54,9 @@ def test_full_scan(fake_tls, tmp_path):
     ids = {f["id"]: f["status"] for f in res["findings"]}
     assert ids["dmarc"] == "warn" and ids["spf"] == "pass" and ids["ct_subdomains"] == "warn"
     assert ids["tls_apex"] == "pass" and ids["domain_expiry"] == "pass"
+    assert ids["pq_kex"] == "info"
+    pq = next(f for f in res["findings"] if f["id"] == "pq_kex")
+    assert pq["weight"] == 0 and pq["data"]["group"] == "x25519" and pq["data"]["cert_signature"] == "ecdsa-with-SHA256"
     pdf = build_pdf(res)
     assert pdf.startswith(b"%PDF") and len(pdf) > 3000
     (tmp_path / "r.pdf").write_bytes(pdf)

@@ -179,7 +179,7 @@ These are observations from reading the code. Nothing here has been changed.
 | HSTS | **Present** (`hsts`, weight 2, warn only) | Consider `fail` when HTTPS works but HSTS is missing, and noting `includeSubDomains` |
 | Security headers | **Present** (CSP, clickjacking, nosniff, Referrer-Policy, version leak) | Consider `Permissions-Policy` and cookie `Secure`/`HttpOnly` flags |
 | Certificate expiry | **Present** (inside `tls_apex`/`tls_www`) | See R11 |
-| Exposed backup/config files (`/.env`, `/.git/HEAD`, `backup.zip`, `wp-config.php.bak`) | **Missing** | A small fixed list of GETs on apex/`www`, scored as critical fail if a file is served. This goes beyond "public records", so it needs a policy decision first |
+| Exposed backup/config files (`/.env`, `/.git/HEAD`, `backup.zip`, `wp-config.php.bak`) | **Missing** | A small fixed list of GETs on apex/`www`, scored as critical fail if a file is served. This goes beyond "public records", so it needs a policy decision first. TraceFind's Domain tab already has an "exposed files and admin pages" check that only runs after DNS/file ownership proof (`backend/tracefind/domain/`); that ownership-gated model could be ported here |
 | Risky / dangling subdomains | **Risky names: present** (name-only). **Dangling: missing** | Resolve CT hostnames' CNAMEs and flag those pointing at unclaimed cloud services (DNS-only, no requests to the hosts) |
 | Brand impersonation / lookalike domains | **Missing** | Generate typo/homoglyph permutations and check which resolve or have MX (DNS-only). Informational at first |
 | Post-quantum TLS | On draft PR #1, info only | Keep weight 0 until browser/server support is widespread |

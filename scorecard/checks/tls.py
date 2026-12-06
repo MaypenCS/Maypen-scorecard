@@ -10,9 +10,15 @@ import ssl
 from datetime import datetime, timezone
 
 from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from cryptography.x509.oid import NameOID, ExtensionOID
 
 from ..models import Finding, PASS, WARN, FAIL, INFO, ERROR
+from . import pqc
+
+# NIST post-quantum signature OIDs (FIPS 204 ML-DSA) - cryptography may not have names for them yet.
+PQ_SIG_OIDS = {"2.16.840.1.101.3.4.3.17": "ML-DSA-44", "2.16.840.1.101.3.4.3.18": "ML-DSA-65",
+               "2.16.840.1.101.3.4.3.19": "ML-DSA-87"}
 
 CAT = "web"
 TIMEOUT = 6
@@ -27,6 +33,32 @@ def _connect(ip: str, host: str, ctx: ssl.SSLContext) -> ssl.SSLSocket:
         raise
 
 
+def _sig_alg(c: x509.Certificate) -> str:
+    oid = c.signature_algorithm_oid
+    if oid.dotted_string in PQ_SIG_OIDS:
+        return PQ_SIG_OIDS[oid.dotted_string]
+    name = getattr(oid, "_name", "") or ""
+    return name if name and name != "Unknown OID" else oid.dotted_string
+
+
+def _key_desc(c: x509.Certificate) -> str | None:
+    try:
+        k = c.public_key()
+    except Exception:  # unknown (e.g. post-quantum) key types
+        return None
+    if isinstance(k, rsa.RSAPublicKey):
+        return f"RSA {k.key_size}-bit"
+    if isinstance(k, ec.EllipticCurvePublicKey):
+        return f"EC {k.curve.name}"
+    if isinstance(k, ed25519.Ed25519PublicKey):
+        return "Ed25519"
+    if isinstance(k, ed448.Ed448PublicKey):
+        return "Ed448"
+    if isinstance(k, dsa.DSAPublicKey):
+        return f"DSA {k.key_size}-bit"
+    return type(k).__name__
+
+
 def _cert_info(der: bytes) -> dict:
     c = x509.load_der_x509_certificate(der)
 
@@ -38,7 +70,8 @@ def _cert_info(der: bytes) -> dict:
     except x509.ExtensionNotFound:
         sans = []
     return {"subject": cn(c.subject), "issuer": cn(c.issuer), "not_after": c.not_valid_after_utc,
-            "not_before": c.not_valid_before_utc, "sans": sans, "self_signed": c.issuer == c.subject}
+            "not_before": c.not_valid_before_utc, "sans": sans, "self_signed": c.issuer == c.subject,
+            "sig_alg": _sig_alg(c), "key": _key_desc(c)}
 
 
 def probe(ip: str, host: str) -> dict:
@@ -98,7 +131,8 @@ def assess(host: str, res: dict, now: datetime | None = None) -> Finding:
     cert = res.get("cert")
     if cert:
         f.data = {"issuer": cert["issuer"], "subject": cert["subject"], "not_after": cert["not_after"].isoformat(),
-                  "version": res.get("version"), "sans": cert["sans"][:20]}
+                  "version": res.get("version"), "sans": cert["sans"][:20],
+                  "sig_alg": cert.get("sig_alg"), "key": cert.get("key")}
     if not res["ok"]:
         if not cert:
             f.status, f.severity = WARN, "medium"
@@ -135,7 +169,7 @@ def assess(host: str, res: dict, now: datetime | None = None) -> Finding:
 def run(domain: str, ips: dict[str, list[str]]) -> tuple[list[Finding], dict[str, bool]]:
     """ips maps host -> verified public IPs. Returns findings and host->https_ok map for the web checks."""
     findings, https_ok = [], {}
-    legacy_tested = False
+    legacy_tested = pq_tested = False
     for host in (domain, f"www.{domain}"):
         host_ips = ips.get(host) or []
         if not host_ips:
@@ -160,4 +194,12 @@ def run(domain: str, ips: dict[str, list[str]]) -> tuple[list[Finding], dict[str
             else:
                 lf.status, lf.weight, lf.detail = INFO, 0, "Legacy TLS could not be tested from this scanner."
             findings.append(lf)
+        if res["ok"] and not pq_tested:
+            # One ordinary handshake offering the hybrid post-quantum group; informational only.
+            pq_tested = True
+            try:
+                findings.append(pqc.assess(host, pqc.probe(host_ips[0], host), res.get("cert")))
+            except Exception as e:  # never let the informational check break the TLS section
+                findings.append(Finding("pq_kex", CAT, "Post-quantum key exchange", INFO, "low", 0,
+                                        detail=f"Post-quantum check failed: {e.__class__.__name__}"))
     return findings, https_ok

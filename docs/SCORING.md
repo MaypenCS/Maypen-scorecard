@@ -1,6 +1,6 @@
 # Maypen Scorecard — scoring rubric
 
-This document describes exactly how the Scorecard turns a domain scan into an A–F grade, as implemented on `main` (scanner v0.2.0). The source of truth is the code; if this file and the code ever disagree, the code wins and this file needs updating.
+This document describes exactly how the Scorecard turns a domain scan into an A–F grade, as implemented on `main` (scanner v0.3.0). The source of truth is the code; if this file and the code ever disagree, the code wins and this file needs updating.
 
 Relevant files: `scorecard/models.py` (categories and weights), `scorecard/scoring.py` (maths and grade), `scorecard/checks/*.py` (each check), `scorecard/engine.py` (which checks run), `app/main.py` and `app/store.py` (caching, rate limits, retention).
 
@@ -83,6 +83,8 @@ Runs for the apex and `www` hosts that resolve **only** to public IP addresses. 
 | `tls_apex` (no address) | Apex has no public A/AAAA | 0 | — (info only) | — | — | — |
 | `legacy_tls` | Server accepts TLS 1.0/1.1 (tested once, on the first host with working HTTPS) | 2 | Server refuses TLS 1.0/1.1 | Server accepts TLS 1.0/1.1 | — | medium |
 | | | | If the scanner's own OpenSSL can't speak TLS 1.0/1.1, result is **info, weight 0** | | | |
+| `pq_kex` | Post-quantum key exchange (tested once, on the first host with working HTTPS) | 0 | — (always **info, never scored**) | — | — | — |
+| | | | One ordinary TLS 1.3 ClientHello offering the hybrid group `X25519MLKEM768` (with classical x25519 / P-256 / P-384 fallbacks), closed after the server's first reply. Reports the group the server picks, the TLS version, and the certificate's signature algorithm and key (from the certificate the normal TLS check already fetched). If the probe fails, it is still **info, weight 0** | | | |
 | `https_redirect` | `http://<host>/` ends up on `https://` (redirects followed only inside the domain and `www`) | 3 | Redirect chain ends on an `https://` URL | — | Served over plain HTTP without redirect | high |
 | | | | Port 80 unreachable → **info, weight 0** | | | |
 | `hsts` | `Strict-Transport-Security` on the homepage | 2 | `max-age` ≥ 15,552,000 s (6 months) | Missing, or shorter `max-age` | — | medium |
@@ -125,7 +127,7 @@ If a check raises an exception, or a DNS lookup times out, the finding becomes `
 | Target | What happens |
 |---|---|
 | DNS (the server's configured resolver) | MX, TXT, CNAME, NS, DS, CAA, A, AAAA lookups |
-| The domain's web server (apex and `www`) | One TLS handshake per host, one TLS 1.0/1.1 handshake attempt, a GET of `http://` and `https://` homepage and `/.well-known/security.txt`. User-Agent: `MaypenScorecard/0.1 (+https://maypencs.net/scorecard; passive security check)` |
+| The domain's web server (apex and `www`) | One TLS handshake per host, one TLS 1.0/1.1 handshake attempt, one TLS 1.3 handshake offering the post-quantum group `X25519MLKEM768` (closed after the server's first reply; on the first host with working HTTPS), a GET of `http://` and `https://` homepage and `/.well-known/security.txt`. User-Agent: `MaypenScorecard/0.1 (+https://maypencs.net/scorecard; passive security check)` |
 | `rdap.org` | Registration data lookup (the domain name is sent) |
 | `crt.sh`, then `api.certspotter.com` if needed | Certificate Transparency search (the domain name is sent) |
 
@@ -150,7 +152,7 @@ A scan of the same domain within 60 minutes (`SCORECARD_CACHE_MIN`) returns the 
 - **Headers are read from the homepage only.**
 - **Risky-subdomain detection is name-based.** A flagged name may be perfectly safe; an unflagged one may not be.
 - **Third-party data** (RDAP, crt.sh, Cert Spotter) can be slow, incomplete or unavailable; those checks then drop out of the score.
-- **Post-quantum TLS** is not on `main` yet. Draft PR #1 (`agents/maypen`) adds a `pq_kex` finding that is **info with weight 0**, so it will not change grades when merged.
+- **Post-quantum TLS is reported, not graded.** The `pq_kex` finding (on `main` since v0.3.0) is **info with weight 0**, so it never changes a grade. It is tested on one host only.
 
 ---
 
@@ -167,7 +169,7 @@ These are observations from reading the code. Nothing here has been changed.
 - **R5. DMARC `pct` treated unevenly.** `p=quarantine; pct=50` warns, `p=reject; pct=50` passes. The subdomain policy `sp=` isn't checked.
 - **R6. DKIM is bonus-only.** Found = pass (weight 2); not found = info (unscored). Domains with DKIM on a common selector score higher than identical domains on a custom selector. Acceptable given the selector guessing, but it should be stated in the report.
 - **R7. Exposure category is a single check,** so it can only be 100 or 50. Adding more exposure checks (below) would make the 10% weight more meaningful.
-- **R8. "Passive" wording.** The TLS 1.0/1.1 probe (and the post-quantum probe on PR #1) are ordinary handshakes, not just reads of public records. They're harmless, but "non-intrusive" is more accurate than "passive only" in the README and UI.
+- **R8. "Passive" wording.** The TLS 1.0/1.1 probe and the post-quantum probe (`pq_kex`, v0.3.0) are ordinary handshakes, not just reads of public records. They're harmless, but "non-intrusive" is more accurate than "passive only" in the README and UI.
 - **R9. Default salt.** `SCORECARD_SALT` defaults to `change-me`. Suggest refusing to start without it set (production value not checked by this review).
 - **R10. Shared cache returns the same scan ID** to anyone scanning that domain within the hour, so they can open that stored result and PDF. Low risk (the data is public), but worth noting in the privacy text.
 - **R11. Certificate early warning** starts at 21 days. Many businesses renew manually; a warn at 30 days would give more notice.
@@ -182,5 +184,5 @@ These are observations from reading the code. Nothing here has been changed.
 | Exposed backup/config files (`/.env`, `/.git/HEAD`, `backup.zip`, `wp-config.php.bak`) | **Missing** | A small fixed list of GETs on apex/`www`, scored as critical fail if a file is served. This goes beyond "public records", so it needs a policy decision first. TraceFind's Domain tab already has an "exposed files and admin pages" check that only runs after DNS/file ownership proof (`backend/tracefind/domain/`); that ownership-gated model could be ported here |
 | Risky / dangling subdomains | **Risky names: present** (name-only). **Dangling: missing** | Resolve CT hostnames' CNAMEs and flag those pointing at unclaimed cloud services (DNS-only, no requests to the hosts) |
 | Brand impersonation / lookalike domains | **Missing** | Generate typo/homoglyph permutations and check which resolve or have MX (DNS-only). Informational at first |
-| Post-quantum TLS | On draft PR #1, info only | Keep weight 0 until browser/server support is widespread |
+| Post-quantum TLS | **Present** on `main` since v0.3.0 (`pq_kex`, info, weight 0) | Keep weight 0 until browser/server support is widespread |
 | Mail server TLS (STARTTLS on MX) | **Missing** | Optional; requires connecting to the MX on port 25 |

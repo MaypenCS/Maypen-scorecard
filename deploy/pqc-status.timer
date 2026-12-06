@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Maypen PQC status scan every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=pqc-status.service
+
+[Install]
+WantedBy=timers.target

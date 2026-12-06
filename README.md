@@ -74,6 +74,62 @@ sudo cp deploy/scorecard.service /etc/systemd/system/ && sudo systemctl enable -
 
 Then publish it as `scorecard.maypencs.net` through a Cloudflare Tunnel (`cloudflared`) pointing at `http://127.0.0.1:8090`. Set `SCORECARD_TRUST_PROXY=1` only when the app is reachable *exclusively* through the tunnel.
 
+## PQC status job (Agent Command Center)
+
+`python -m scorecard.pqc_status --out <dir>` scans maypencs.net, home-plate.cloud and maypen.ca
+(passive: a few ordinary TLS handshakes to port 443, no port scans) and writes `<domain>.json` per
+domain plus `index.json`:
+
+```json
+{"domain": "maypen.ca", "scanned_at": "2026-12-06T18:15:15Z", "tls_versions": ["TLSv1.3", "TLSv1.2"],
+ "pq_hybrid": false, "cert_valid": true, "cert_expires": "2027-05-15T23:59:59Z",
+ "status": "amber", "reasons": ["no hybrid post-quantum key exchange (X25519MLKEM768)"]}
+```
+
+| Status | When |
+|---|---|
+| red | TLS 1.1 or lower accepted, certificate invalid, or the scan failed |
+| amber | no hybrid PQ key exchange (X25519MLKEM768), or the certificate expires in under 30 days |
+| green | all checks pass |
+
+maypen.ca is expected to be amber for now (classical-only hosting). The HUD treats a file older than
+26h as "scan failed" (red).
+
+### Install on the VPS (Romaine)
+
+Run these yourself on the VPS, from an up-to-date checkout in `/opt/maypen-scorecard`:
+
+```bash
+# 1. Scan job: every 6 hours, output in /opt/maypen-scorecard/data/pqc
+sudo install -d -o scorecard -g scorecard /opt/maypen-scorecard/data/pqc
+sudo cp deploy/pqc-status.service deploy/pqc-status.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now pqc-status.timer
+sudo systemctl start pqc-status.service          # first run now
+systemctl list-timers pqc-status.timer           # next run time
+ls -l /opt/maypen-scorecard/data/pqc             # 3 domain files + index.json
+
+# 2. Read token for the HUD endpoint, written straight into the env file (never printed)
+sudo sh -c 'umask 077; printf "SCORECARD_PQC_TOKEN=%s\nSCORECARD_PQC_DIR=/opt/maypen-scorecard/data/pqc\n" "$(openssl rand -hex 32)" >> /opt/maypen-scorecard/.env'
+sudo systemctl restart scorecard
+```
+
+The endpoint stays OFF (404) until `SCORECARD_PQC_TOKEN` is set. To rotate the token, delete that line
+from `.env`, run the `openssl` line again and restart. If the token ever appears in a log, PR or
+chat, rotate it.
+
+### Read endpoint
+
+| Route | Returns |
+|---|---|
+| `GET /api/pqc` | `index.json` (all domains + worst status) |
+| `GET /api/pqc/<domain>` | that domain's JSON |
+
+Auth: `Authorization: Bearer <token>`, compared in constant time. Missing or wrong token: 401 (after
+a 1s delay). Read-only: GET only, serves only `*.json` directly inside `SCORECARD_PQC_DIR`, and the
+files hold scan results only, no secrets. It is served by the existing app on 127.0.0.1:8090, so the
+HUD reaches it through the existing Cloudflare Tunnel: no new ports.
+
 ## Roadmap
 
 1. **Scheduled monitoring:** re-scan saved domains and alert on DNS, SPF, DMARC, certificate or exposure changes (the scan history is already stored for diffing)

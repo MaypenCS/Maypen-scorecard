@@ -9,6 +9,8 @@ Env:
   SCORECARD_CACHE_MIN     reuse a domain's result for N minutes (default 60)
   SCORECARD_RETENTION_D   delete scans older than N days (default 30)
   SCORECARD_STATS_PASSWORD  enables the private /stats page (HTTP basic auth, any username)
+  SCORECARD_PQC_TOKEN       enables the read-only /api/pqc endpoint (bearer token; off when unset)
+  SCORECARD_PQC_DIR         where the PQC status JSON lives (default data/pqc)
 """
 from __future__ import annotations
 
@@ -43,6 +45,10 @@ RATE = int(os.environ.get("SCORECARD_RATE_LIMIT", "5"))
 CACHE = timedelta(minutes=int(os.environ.get("SCORECARD_CACHE_MIN", "60")))
 RETENTION = timedelta(days=int(os.environ.get("SCORECARD_RETENTION_D", "30")))
 STATS_PASSWORD = os.environ.get("SCORECARD_STATS_PASSWORD", "")
+# PQC status JSON for the Agent Command Center HUD. The endpoint is OFF (404) unless the token is set.
+PQC_TOKEN = os.environ.get("SCORECARD_PQC_TOKEN", "")
+PQC_DIR = Path(os.environ.get("SCORECARD_PQC_DIR", "data/pqc"))
+PQC_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}\.)+[a-z]{2,63}$")
 MAX_CONCURRENT = 3
 SRC_RE = re.compile(r"[^a-z0-9._-]")
 
@@ -178,6 +184,49 @@ def stats(request: Request):
                         headers={"WWW-Authenticate": 'Basic realm="Maypen stats", charset="UTF-8"'})
     html = stats_page.render(store.stats(30), __version__)
     return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
+
+
+def _pqc_authorised(request: Request) -> bool:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return False
+    return secrets.compare_digest(token.strip().encode(), PQC_TOKEN.encode())
+
+
+def _pqc_file(name: str):
+    """Read-only: serves only <name>.json directly inside PQC_DIR, never anything else."""
+    if not PQC_TOKEN:
+        raise HTTPException(404, "Not found")
+    path = (PQC_DIR / f"{name}.json").resolve()
+    if path.parent != PQC_DIR.resolve() or not path.is_file():
+        raise HTTPException(404, "Not found")
+    return Response(path.read_bytes(), media_type="application/json",
+                    headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
+
+
+def _pqc_guard(request: Request) -> Response | None:
+    if not PQC_TOKEN:
+        raise HTTPException(404, "Not found")
+    if not _pqc_authorised(request):
+        time.sleep(1)   # slow down guessing
+        return Response('{"error":"unauthorised"}', status_code=401, media_type="application/json",
+                        headers={"WWW-Authenticate": 'Bearer realm="maypen-pqc"'})
+    return None
+
+
+@app.get("/api/pqc")
+def pqc_index(request: Request):
+    return _pqc_guard(request) or _pqc_file("index")
+
+
+@app.get("/api/pqc/{domain}")
+def pqc_domain(domain: str, request: Request):
+    denied = _pqc_guard(request)
+    if denied:
+        return denied
+    if not PQC_NAME_RE.match(domain):
+        raise HTTPException(404, "Not found")
+    return _pqc_file(domain)
 
 
 @app.get("/")

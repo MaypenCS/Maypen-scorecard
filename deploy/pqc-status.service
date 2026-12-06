@@ -1,0 +1,17 @@
+[Unit]
+Description=Maypen PQC status scan (Agent Command Center L1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=scorecard
+WorkingDirectory=/opt/maypen-scorecard
+# No EnvironmentFile on purpose: the scan needs no secrets.
+ExecStart=/opt/maypen-scorecard/.venv/bin/python -m scorecard.pqc_status --out /opt/maypen-scorecard/data/pqc
+TimeoutStartSec=300
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/maypen-scorecard/data
+PrivateTmp=true

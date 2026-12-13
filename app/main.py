@@ -54,7 +54,7 @@ SRC_RE = re.compile(r"[^a-z0-9._-]")
 
 app = FastAPI(title="Maypen Scorecard", version=__version__, docs_url=None, redoc_url=None)
 store = Store(DB)
-store.purge(RETENTION)
+store.purge_if_due(RETENTION)   # at startup, then at most hourly as scans are saved
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 scan_fn = scan   # swapped out in tests
 
@@ -125,6 +125,7 @@ def create_scan(body: ScanRequest, request: Request):
     finally:
         slots.release()
     sid = store.save(result, who)
+    store.purge_if_due(RETENTION)
     store.log_event("scan", clean_source(body.source), result.get("grade"))
     return {"id": sid, **result, "cached": False}
 
@@ -135,9 +136,9 @@ ID_RE = re.compile(r"^[0-9a-f]{32}$")
 def _load(sid: str) -> dict:
     if not ID_RE.match(sid):
         raise HTTPException(404, "Scan not found")
-    res = store.get(sid)
+    res = store.get(sid, max_age=RETENTION)
     if not res:
-        raise HTTPException(404, "Scan not found (results are kept for 30 days)")
+        raise HTTPException(404, f"Scan not found (results are kept for {RETENTION.days} days)")
     return res
 
 

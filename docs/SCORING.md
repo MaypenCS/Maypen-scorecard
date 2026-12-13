@@ -137,9 +137,9 @@ There is no port scanning, no login attempts, no vulnerability probing, and no r
 
 | Data | Where | How long |
 |---|---|---|
-| Scan result (domain, time, full findings, score) | SQLite `scans` table | Deleted when older than `SCORECARD_RETENTION_D` (default 30 days) — **but only when the app starts** (see recommendation R1) |
+| Scan result (domain, time, full findings, score) | SQLite `scans` table | Deleted when older than `SCORECARD_RETENTION_D` (default 30 days): purged at startup and then at most hourly as new scans are saved, and a scan past that age can't be fetched even before the purge removes it (R1, fixed) |
 | Who asked | Same row: a salted SHA-256 hash of the client IP (32 hex chars). The raw IP isn't stored. | Same as the scan |
-| Usage counters | `events` table: time, kind (visit/scan/cached/pdf), traffic source label, grade. No IP, no domain. | 400 days (also only purged at startup) |
+| Usage counters | `events` table: time, kind (visit/scan/cached/pdf), traffic source label, grade. No IP, no domain. | 400 days (purged with the scans, at startup and then at most hourly) |
 
 A scan of the same domain within 60 minutes (`SCORECARD_CACHE_MIN`) returns the cached result to anyone who asks. Rate limit: 5 new scans per hashed IP per hour, 3 concurrent scans server-wide. A stored result can be fetched by anyone who has its 32-character random ID.
 
@@ -162,7 +162,7 @@ These are observations from reading the code. Nothing here has been changed.
 
 ### Inconsistencies in the current scoring or data handling
 
-- **R1. 30-day retention only runs at startup.** `store.purge()` is called once when `app/main.py` is imported. A server that runs for months keeps scans longer than 30 days, while the 404 message and README say "kept for 30 days". Suggest purging on a timer (or on each save), and filtering by age in `Store.get()`.
+- **R1. 30-day retention only runs at startup.** *Fixed after v0.3.0: hourly purge on save, and `Store.get()` filters by age.* `store.purge()` is called once when `app/main.py` is imported. A server that runs for months keeps scans longer than 30 days, while the 404 message and README say "kept for 30 days". Suggest purging on a timer (or on each save), and filtering by age in `Store.get()`.
 - **R2. Errors silently improve the grade.** `error` findings are dropped from the maths, and a category with only errors is dropped and the other weights re-normalised. A domain whose DNS times out can grade higher than one that answered. Suggest marking the scan "incomplete" and withholding or flagging the grade when a weighted check errors.
 - **R3. No HTTPS at all only costs half marks.** A host with no HTTPS gets `warn` (0.5 × weight 4), and the header checks are skipped instead of failed. Suggest `fail` when the host serves a site over plain HTTP.
 - **R4. Untrusted certificates don't trigger the cap.** Expired and < 7-day certificates are critical (cap to D); self-signed or otherwise untrusted certificates are only high, even though visitors see the same browser warning. Suggest making them critical.

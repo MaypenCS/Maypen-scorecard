@@ -52,9 +52,15 @@ class Store:
             self._db.commit()
         return sid
 
-    def get(self, sid: str) -> dict | None:
+    def get(self, sid: str, max_age: timedelta | None = None) -> dict | None:
+        """A saved scan, or None. With max_age, a scan older than that counts as gone even if
+        the purge hasn't deleted it yet, so the retention promise holds between purges."""
+        sql, args = "SELECT id, result FROM scans WHERE id=?", [sid]
+        if max_age is not None:
+            sql += " AND created_at>=?"
+            args.append((self._now() - max_age).isoformat())
         with self._lock:
-            row = self._db.execute("SELECT id, result FROM scans WHERE id=?", (sid,)).fetchone()
+            row = self._db.execute(sql, args).fetchone()
         if not row:
             return None
         return {"id": row["id"], **json.loads(row["result"])}
@@ -104,6 +110,15 @@ class Store:
             out["grades"] = dict(q("SELECT grade, COUNT(*) FROM events WHERE kind='scan' AND grade IS NOT NULL "
                                    "AND created_at>=? GROUP BY grade", (since,)).fetchall())
         return out
+
+    def purge_if_due(self, older_than: timedelta, every: timedelta = timedelta(hours=1)) -> int | None:
+        """Run purge() at most once per `every`; returns the deleted count, or None if not due."""
+        now = self._now()
+        last = getattr(self, "_last_purge", None)
+        if last is not None and now - last < every:
+            return None
+        self._last_purge = now
+        return self.purge(older_than)
 
     def purge(self, older_than: timedelta) -> int:
         cutoff = (self._now() - older_than).isoformat()

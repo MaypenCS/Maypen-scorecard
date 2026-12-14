@@ -93,6 +93,8 @@ Runs for the apex and `www` hosts that resolve **only** to public IP addresses. 
 | `nosniff` | `X-Content-Type-Options: nosniff` | 1 | Present | Missing | — | low |
 | `referrer` | `Referrer-Policy` present | 1 | Present | Missing | — | low |
 | `version_leak` | Version numbers in `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Generator` | 1 | No `digits.digits` pattern in those headers | Version numbers shown | — | low |
+| `iis_aspnet` | Microsoft IIS / classic ASP.NET signs on the homepage response already fetched (no extra request): `Server: Microsoft-IIS`, `X-Powered-By: ASP.NET`, `X-AspNet-Version`, `X-AspNetMvc-Version`, ASP.NET cookies, `__VIEWSTATE` / `__EVENTVALIDATION`, `WebResource.axd` / `ScriptResource.axd`, `.aspx` links. Flags exposure to NemesIIS (CVE-2026-142748); patch status can't be seen from outside, so never **fail** | 2 / 1 | — | Classic ASP.NET signs → **warn, high, weight 2**. IIS only → **warn, medium, weight 1** | — | high |
+| | | | No IIS signs, or `Server: Kestrel` (ASP.NET Core, not affected) → **info, weight 0** (absence earns no points: a CDN can hide the server) | | | |
 | `security_txt` | `/.well-known/security.txt` with a `Contact:` line | 1 | HTTP 200 and `Contact:` in the first 5,000 characters | Missing/invalid | — | low |
 
 The "primary" host for the redirect and header checks is the first of apex/`www` with working HTTPS (or the apex if neither works). **If the primary host has no working HTTPS, only the redirect check runs** — the header and `security.txt` checks are skipped, not failed.
@@ -111,7 +113,7 @@ The "primary" host for the redirect and header checks is the first of apex/`www`
 
 | ID | Check | W | Pass | Warn | Fail | Sev |
 |---|---|---|---|---|---|---|
-| `ct_subdomains` | Hostnames in Certificate Transparency logs (crt.sh, falling back to Cert Spotter); non-expired certificates only | 3 | No hostname (other than apex/`www`) matches the risky-name list | One or more hostnames contain a risky label: dev, staging, test, qa, uat, beta, old, legacy, backup, admin, panel, cpanel, plesk, portal, vpn, remote, rdp, citrix, jenkins, gitlab, git, jira, confluence, grafana, kibana, phpmyadmin, db, sql, mysql, internal, intranet, ftp, sftp (and close variants) | — | medium |
+| `ct_subdomains` | Hostnames in Certificate Transparency logs (crt.sh, falling back to Cert Spotter); non-expired certificates only | 3 | No hostname (other than apex/`www`) matches the risky-name list | One or more hostnames contain a risky label: dev, staging, test, qa, uat, beta, old, legacy, backup, admin, panel, cpanel, plesk, portal, vpn, remote, rdp, citrix, jenkins, gitlab, git, jira, confluence, grafana, kibana, phpmyadmin, db, sql, mysql, internal, intranet, ftp, sftp, owa, exchange, rdweb, rdgateway, rdgw, wsus, sharepoint (and close variants). IIS-based portal names (Outlook web, Remote Desktop, WSUS, SharePoint, Citrix) are also listed in `data.ms_portals` with a NemesIIS patch reminder | — | medium |
 | | | | Both CT sources unavailable → **error, weight 0** | | | |
 
 The subdomains themselves are never contacted.

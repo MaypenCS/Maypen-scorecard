@@ -204,3 +204,53 @@ def test_ct_falls_back_to_certspotter(monkeypatch):
 def test_ionos_dkim_selector():
     r = FakeResolver({("s1-ionos._domainkey.ex.ca", "CNAME"): ["s1.dkim.ionos.com."]})
     assert mail.check_dkim(r, "ex.ca").status == "pass"
+
+
+# ---------- IIS / classic ASP.NET (NemesIIS, CVE-2026-142748) ----------
+
+def _resp(headers=None, text="<html></html>", url="https://ex.ca/"):
+    return httpx.Response(200, headers={"content-type": "text/html", **(headers or {})}, text=text,
+                          request=httpx.Request("GET", url))
+
+
+def test_iis_classic_aspnet_warns_high():
+    r = _resp({"server": "Microsoft-IIS/10.0", "x-aspnet-version": "4.0.30319"},
+              '<form action="./default.aspx"><input name="__VIEWSTATE" value="x"></form>')
+    f = web.stack_finding(r)
+    assert (f.status, f.severity, f.weight) == ("warn", "high", 2)
+    assert "CVE-2026-142748" in f.detail and "restart" in f.tech_fix.lower()
+    assert ".aspx pages" in f.data["classic"]
+
+
+def test_classic_aspnet_behind_cdn_still_detected():
+    r = httpx.Response(200, headers=[("content-type", "text/html"), ("server", "cloudflare"),
+                                     ("set-cookie", "ASP.NET_SessionId=abc; path=/; HttpOnly")],
+                       text="<html></html>", request=httpx.Request("GET", "https://ex.ca/"))
+    f = web.stack_finding(r)
+    assert f.status == "warn" and f.severity == "high"
+
+
+def test_iis_only_warns_medium():
+    f = web.stack_finding(_resp({"server": "Microsoft-IIS/10.0", "x-powered-by": "ASP.NET"}))
+    assert (f.status, f.severity, f.weight) == ("warn", "medium", 1)
+
+
+def test_aspnet_core_and_other_stacks_are_not_scored():
+    core = web.stack_finding(_resp({"server": "Kestrel"}))
+    assert core.status == "info" and core.weight == 0 and "not affected" in core.detail
+    other = web.stack_finding(_resp({"server": "nginx"}, '<a href="/about.php">x</a>'))
+    assert other.status == "info" and other.weight == 0 and "Not proof" in other.detail
+
+
+def test_web_run_includes_iis_finding():
+    client = httpx.Client(transport=httpx.MockTransport(_site))
+    ids = [f.id for f in web.run("ex.ca", {"ex.ca": True}, client)]
+    assert "iis_aspnet" in ids
+
+
+def test_ct_flags_microsoft_portals():
+    entries = [{"name_value": "owa.ex.ca"}, {"name_value": "rdweb.ex.ca"}, {"name_value": "dev.ex.ca"},
+               {"name_value": "mail.ex.ca"}]
+    f = exposure.check_ct("ex.ca", httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=entries))))
+    assert set(f.data["ms_portals"]) == {"owa.ex.ca", "rdweb.ex.ca"}
+    assert "NemesIIS" in f.detail and "mail.ex.ca" not in f.data["risky"]

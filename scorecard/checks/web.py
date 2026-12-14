@@ -113,13 +113,87 @@ def header_findings(resp: httpx.Response, host: str) -> list[Finding]:
     if leaks:
         f.status = WARN
         f.detail = "Headers reveal software versions: " + "; ".join(f"{k}: {v}" for k, v in leaks.items())
-        f.tech_fix = "Hide version numbers (e.g. Apache 'ServerTokens Prod', nginx 'server_tokens off', PHP 'expose_php = Off') and keep that software patched."
+        f.tech_fix = "Hide version numbers (e.g. Apache 'ServerTokens Prod', nginx 'server_tokens off', PHP 'expose_php = Off', IIS: remove X-Powered-By and set <httpRuntime enableVersionHeader='false' />) and keep that software patched."
         f.owner_fix = "Your website announces exactly which software versions it runs — hide that and make sure it's up to date."
         f.data = leaks
     else:
         f.detail = "No version numbers in Server / X-Powered-By headers."
     out.append(f)
     return out
+
+
+# ---------- Microsoft IIS / classic ASP.NET (NemesIIS, CVE-2026-142748) ----------
+# Read only from the homepage response we already fetched: no extra requests, nothing sent that a
+# browser wouldn't send. We can say a site *looks like* classic ASP.NET on IIS; we can never see
+# whether it's patched, so the best result is "warn", never "fail".
+ASPX_COOKIES = ("asp.net_sessionid", ".aspxauth", ".aspxanonymous", "__antixsrftoken")
+BODY_MARKERS = {
+    "__VIEWSTATE": "ASP.NET Web Forms ViewState field",
+    "__EVENTVALIDATION": "ASP.NET Web Forms event validation field",
+    "WebResource.axd": "ASP.NET WebResource.axd handler",
+    "ScriptResource.axd": "ASP.NET ScriptResource.axd handler",
+}
+ASPX_LINK_RE = re.compile(r"""(?:href|action|src)\s*=\s*["'][^"'?#]*\.aspx\b""", re.I)
+
+
+def detect_stack(resp: httpx.Response) -> dict:
+    """Return {'iis': bool, 'classic': [signals], 'weak': [signals], 'core': bool}."""
+    h = {k.lower(): v for k, v in resp.headers.items()}
+    server = h.get("server", "").lower()
+    classic, weak = [], []
+    if "microsoft-iis" in server:
+        weak.append(f"Server: {h['server']}")
+    if "asp.net" in h.get("x-powered-by", "").lower():
+        weak.append(f"X-Powered-By: {h['x-powered-by']}")   # IIS adds this even in front of ASP.NET Core
+    for name in ("x-aspnet-version", "x-aspnetmvc-version"):
+        if name in h:
+            classic.append(f"{name}: {h[name]}")
+    cookies = " ".join(v.lower() for k, v in resp.headers.multi_items() if k.lower() == "set-cookie")
+    classic += [f"cookie {c}" for c in ASPX_COOKIES if c + "=" in cookies]
+    body = resp.text[:200_000] if "html" in h.get("content-type", "html") else ""
+    classic += [label for marker, label in BODY_MARKERS.items() if marker in body]
+    if str(resp.url.path).lower().endswith(".aspx") or ASPX_LINK_RE.search(body):
+        classic.append(".aspx pages")
+    return {"iis": "microsoft-iis" in server, "classic": classic, "weak": weak, "core": "kestrel" in server}
+
+
+IIS_TECH_FIX = (
+    "1) Install Microsoft's December 8, 2026 .NET Framework security update for this server's Windows and .NET "
+    "Framework versions, plus the December Windows cumulative update (it also fixes IIS2Bleed, CVE-2026-145705, in http.sys). "
+    "2) Restart the server — the vulnerable code stays in memory until you do, even if your patch tool says 'installed'. "
+    "3) Confirm System.Web.dll is at Microsoft's fixed build. "
+    "4) If it was internet-facing and unpatched any time since Dec 8, treat it as possibly compromised: check IIS logs and "
+    "w3wp.exe child processes, look for unexpected .aspx files, and regenerate the ASP.NET machineKey. "
+    "Can't patch today? Put a WAF in front and restrict admin portals to VPN/IP allowlist as temporary cover."
+)
+
+
+def stack_finding(resp: httpx.Response) -> Finding:
+    s = detect_stack(resp)
+    f = Finding("iis_aspnet", CAT, "Microsoft IIS / ASP.NET (NemesIIS exposure)", INFO, "low", 0,
+                data={**s, "advisory": "CVE-2026-142748"})
+    if s["classic"]:
+        f.status, f.severity, f.weight = WARN, "high", 2
+        f.detail = ("This site shows signs of classic ASP.NET on .NET Framework, which is in scope for NemesIIS "
+                    "(CVE-2026-142748), an actively exploited pre-login remote-code flaw. Seen: "
+                    + "; ".join(s["classic"] + s["weak"]) + ". We can't see patch status from outside.")
+        f.owner_fix = ("Your website runs on Microsoft technology targeted by an attack being used right now. Ask your IT "
+                       "person or host to confirm today that the December 8 Microsoft patch is installed and the server was restarted.")
+        f.tech_fix = IIS_TECH_FIX
+    elif s["iis"] or s["weak"]:
+        f.status, f.severity, f.weight = WARN, "medium", 1
+        f.detail = ("Microsoft IIS detected (" + "; ".join(s["weak"]) + "). If this server also runs classic ASP.NET on "
+                    ".NET Framework — including Exchange, SharePoint, RD Web Access or WSUS — it is in scope for NemesIIS "
+                    "(CVE-2026-142748). ASP.NET Core is not affected.")
+        f.owner_fix = ("Your website runs on Microsoft's web server. Ask your IT person whether it uses classic ASP.NET and, "
+                       "if so, confirm the December 8 Microsoft patch is installed and the server was restarted.")
+        f.tech_fix = "Check whether the ASP.NET (.NET Framework) role is enabled on this IIS server. If it is: " + IIS_TECH_FIX
+    elif s["core"]:
+        f.detail = "Server reports Kestrel (ASP.NET Core) — not affected by NemesIIS (CVE-2026-142748)."
+    else:
+        f.detail = ("No signs of Microsoft IIS or classic ASP.NET on the homepage. Not proof: a proxy or CDN can hide the "
+                    "server, and other hostnames (mail, remote access) may run IIS.")
+    return f
 
 
 def check_security_txt(client: httpx.Client, host: str, allowed: set[str]) -> Finding:
@@ -153,5 +227,6 @@ def run(domain: str, https_ok: dict[str, bool], client: httpx.Client) -> list[Fi
         return findings
     if resp is not None:
         findings += header_findings(resp, primary)
+        findings.append(stack_finding(resp))
     findings.append(check_security_txt(client, primary, allowed))
     return findings

@@ -1,0 +1,27 @@
+# Checks the pinned versions in constraints.txt against the public Python
+# vulnerability database. Weekly, and whenever the pins change. Red means a
+# pinned package has a known vulnerability: update the pin, test, deploy.
+name: dependency-audit
+
+on:
+  schedule:
+    - cron: "41 7 * * 1" # Mondays 07:41 UTC
+  push:
+    branches: [main, "agents/**"]
+    paths: ["constraints.txt", ".github/workflows/dependency-audit.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install pip-audit==2.10.1
+      - run: python -m pip_audit --no-deps --disable-pip -r constraints.txt

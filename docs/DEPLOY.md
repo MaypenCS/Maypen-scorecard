@@ -79,6 +79,7 @@ sudo git show origin/main:scripts/backup.sh | sudo bash -s
 cd /opt/maypen-scorecard
 sudo git status --short                       # must print nothing; if not, stop and ask Romaine
 sudo git rev-parse HEAD | sudo tee /var/backups/maypen-scorecard/previous-commit
+sudo .venv/bin/pip freeze | sudo tee /var/backups/maypen-scorecard/previous-packages.txt
 sudo git pull --ff-only origin main
 sudo .venv/bin/pip install -r requirements.txt
 sudo systemctl restart scorecard
@@ -111,7 +112,7 @@ If any check fails, go to step 4.
 cd /opt/maypen-scorecard
 PREV=$(sudo cat /var/backups/maypen-scorecard/previous-commit)
 sudo git checkout --detach "$PREV"
-sudo .venv/bin/pip install -r requirements.txt
+sudo .venv/bin/pip install -r /var/backups/maypen-scorecard/previous-packages.txt
 sudo systemctl restart scorecard
 curl -fsS http://127.0.0.1:8090/api/health; echo        # shows the previous version
 ```
@@ -134,6 +135,11 @@ sudo systemctl start scorecard
 
 ## Good to know
 
+- **Package versions are pinned.** `constraints.txt` holds the exact versions CI tested, and
+  `requirements.txt` points to it, so the normal install command also applies package updates.
+  `previous-packages.txt` records what was installed before the update, so a rollback restores those
+  versions too. The weekly `dependency-audit` workflow goes red if a pinned version has a known
+  vulnerability.
 - **Backups pile up.** The script never deletes anything. List them with
   `sudo ls -lh /var/backups/maypen-scorecard` and remove old ones by hand when they're no longer
   needed. **Romaine to confirm:** whether to keep a fixed number, and whether a copy should also

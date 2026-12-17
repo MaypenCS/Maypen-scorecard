@@ -63,7 +63,7 @@ Tests run fully offline because DNS and HTTP are mocked: `pip install pytest && 
 
 ## Deploying (Linux + Cloudflare)
 
-First install below. To update a running install (backup, pull, restart, health check, rollback), follow [docs/DEPLOY.md](docs/DEPLOY.md).
+First install below. To update a running install (backup, pull, restart, health check, rollback).
 
 ```bash
 sudo useradd -r -s /usr/sbin/nologin scorecard

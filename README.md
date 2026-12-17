@@ -78,12 +78,12 @@ Then publish it as `scorecard.maypencs.net` through a Cloudflare Tunnel (`cloudf
 
 ## PQC status job (Agent Command Center)
 
-`python -m scorecard.pqc_status --out <dir>` scans maypencs.net, home-plate.cloud and maypen.ca
+`python -m scorecard.pqc_status --out <dir>` scans maypencs.net and home-plate.cloud
 (passive: a few ordinary TLS handshakes to port 443, no port scans) and writes `<domain>.json` per
 domain plus `index.json`:
 
 ```json
-{"domain": "maypen.ca", "scanned_at": "2026-12-06T18:15:15Z", "tls_versions": ["TLSv1.3", "TLSv1.2"],
+{"domain": "maypencs.net", "scanned_at": "2026-12-06T18:15:15Z", "tls_versions": ["TLSv1.3", "TLSv1.2"],
  "pq_hybrid": false, "cert_valid": true, "cert_expires": "2027-05-15T23:59:59Z",
  "status": "amber", "reasons": ["no hybrid post-quantum key exchange (X25519MLKEM768)"]}
 ```
@@ -94,7 +94,7 @@ domain plus `index.json`:
 | amber | no hybrid PQ key exchange (X25519MLKEM768), or the certificate expires in under 30 days |
 | green | all checks pass |
 
-maypen.ca is expected to be amber for now (classical-only hosting). The HUD treats a file older than
+The HUD treats a file older than
 26h as "scan failed" (red).
 
 ### Install on the VPS (Romaine)

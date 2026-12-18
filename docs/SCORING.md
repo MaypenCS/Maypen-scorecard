@@ -120,7 +120,7 @@ The subdomains themselves are never contacted.
 
 ### Errors
 
-If a check raises an exception, or a DNS lookup times out, the finding becomes `status = error`. Errors are shown in the report but **do not count toward the score**.
+If a check raises an exception, or a DNS lookup times out or the DNS server reports a failure (SERVFAIL or REFUSED from every server), the finding becomes `status = error`. A server failure is never read as "no record". Errors are shown in the report but **do not count toward the score**.
 
 ---
 

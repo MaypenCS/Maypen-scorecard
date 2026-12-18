@@ -66,7 +66,7 @@ class DnsError(RuntimeError):
 
 
 class Resolver:
-    """Thin wrapper over dnspython. Returns [] for NXDOMAIN/NoAnswer; raises DnsError on timeouts."""
+    """Thin wrapper over dnspython. Returns [] for NXDOMAIN/NoAnswer; raises DnsError on timeouts and server failures."""
 
     def __init__(self, nameservers: list[str] | None = None, timeout: float = 4.0):
         self._r = dns.resolver.Resolver()
@@ -85,8 +85,12 @@ class Resolver:
                 out = [b"".join(r.strings).decode("utf-8", "replace") for r in ans]
             else:
                 out = [r.to_text() for r in ans]
-        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, dns.resolver.NoNameservers):
+        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
             out = []
+        except dns.resolver.NoNameservers as e:
+            # Every server answered SERVFAIL (or refused): we couldn't look, which is not the same as
+            # "no record". Treated like a timeout, so the finding is an error and doesn't count.
+            raise DnsError(f"DNS server failure for {name} {rtype} (SERVFAIL); couldn't check") from e
         except (dns.exception.Timeout, dns.resolver.LifetimeTimeout) as e:
             raise DnsError(f"DNS timeout for {name} {rtype}") from e
         self._cache[key] = out

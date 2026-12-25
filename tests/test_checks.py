@@ -6,7 +6,7 @@ import pytest
 from conftest import FakeResolver
 from scorecard.checks import dns_domain, exposure, mail, tls, web
 from scorecard.models import Finding
-from scorecard.net import InvalidDomain, normalize_domain
+from scorecard.net import DnsError, InvalidDomain, normalize_domain
 from scorecard.scoring import remediation_plan, score
 
 
@@ -80,6 +80,42 @@ def test_dmarc_missing():
 def test_mail_run_no_mx_skips_dkim():
     ids = [f.id for f in mail.run(FakeResolver({}), "ex.ca")]
     assert "dkim" not in ids and "spf" in ids
+
+
+class MxFailsResolver(FakeResolver):
+    """Answers like FakeResolver, but the MX lookup fails (SERVFAIL / timeout)."""
+
+    def query(self, name, rtype):
+        if rtype == "MX":
+            raise DnsError(f"DNS server failure for {name} MX (SERVFAIL); couldn't check")
+        return super().query(name, rtype)
+
+
+def test_mail_run_mx_error_is_error_not_no_mx():
+    fs = {f.id: f for f in mail.run(MxFailsResolver({}), "ex.ca")}
+    assert fs["mx"].status == "error"
+    assert "No MX records" not in fs["mx"].detail
+    assert "SERVFAIL" in fs["mx"].detail
+
+
+def test_mail_run_mx_error_still_runs_mail_checks():
+    ids = [f.id for f in mail.run(MxFailsResolver({}), "ex.ca")]
+    assert {"dkim", "mta_sts", "tls_rpt"} <= set(ids)
+
+
+def test_mail_run_mx_error_keeps_missing_spf_a_fail():
+    # With no MX, a missing SPF is only a warning; an MX lookup failure must not soften it.
+    fs = {f.id: f for f in mail.run(MxFailsResolver({}), "ex.ca")}
+    assert fs["spf"].status == "fail"
+    assert "no MX" not in fs["spf"].detail
+
+
+def test_mail_run_mx_error_does_not_raise_the_grade():
+    # Same domain (mail set up, no SPF, no MTA-STS); the MX lookup failing must not score better.
+    recs = {("ex.ca", "MX"): ["10 mx.ex.ca."]}
+    answered = score(mail.run(FakeResolver(recs), "ex.ca"))
+    failed = score(mail.run(MxFailsResolver(recs), "ex.ca"))
+    assert failed["score"] <= answered["score"]
 
 
 def test_dkim_found():

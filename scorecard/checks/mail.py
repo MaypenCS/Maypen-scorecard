@@ -208,12 +208,20 @@ def check_mta_sts(r: DnsLookup, domain: str) -> list[Finding]:
 def run(r: DnsLookup, domain: str) -> list[Finding]:
     try:
         mx = r.query(domain, "MX")
-    except DnsError:
-        mx = []
-    has_mx = bool(mx) and not all(m.strip().endswith(" .") or m.strip() == "0 ." for m in mx)
-    mxf = Finding("mx", CAT, "Mail servers (MX)", INFO, "low", 0,
-                  detail=("MX: " + ", ".join(sorted(mx))) if mx else "No MX records — domain does not receive email.",
-                  data={"mx": mx})
+    except DnsError as e:
+        # We couldn't learn whether the domain receives mail. Never report that as
+        # "no MX": that would skip DKIM/MTA-STS/TLS-RPT and soften a missing SPF to a
+        # warning, which can raise the grade. Assume it may receive mail instead.
+        mxf = Finding("mx", CAT, "Mail servers (MX)", ERROR, "low", 0,
+                      detail=f"Couldn't check mail servers: {e}. The other email checks were run as if "
+                             "the domain receives email.",
+                      data={"mx": None})
+        has_mx = True
+    else:
+        has_mx = bool(mx) and not all(m.strip().endswith(" .") or m.strip() == "0 ." for m in mx)
+        mxf = Finding("mx", CAT, "Mail servers (MX)", INFO, "low", 0,
+                      detail=("MX: " + ", ".join(sorted(mx))) if mx else "No MX records — domain does not receive email.",
+                      data={"mx": mx})
     findings = [mxf, check_spf(r, domain, has_mx)]
     findings += check_dmarc(r, domain)
     if has_mx:

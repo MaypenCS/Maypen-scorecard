@@ -59,7 +59,7 @@ If the domain has no website at all, the Website category has no scored findings
 
 ### Email security (35%) — `scorecard/checks/mail.py`
 
-DNS lookups only. DKIM, MTA-STS and TLS-RPT run only if the domain has real MX records (not a null MX `0 .`).
+DNS lookups only. DKIM, MTA-STS and TLS-RPT run only if the domain has real MX records (not a null MX `0 .`). If the MX lookup itself fails (timeout, SERVFAIL or REFUSED), `mx` becomes `error` and the other email checks run as if the domain receives email, so a failed lookup never softens a missing SPF or skips checks.
 
 | ID | Check | W | Pass | Warn | Fail | Sev |
 |---|---|---|---|---|---|---|

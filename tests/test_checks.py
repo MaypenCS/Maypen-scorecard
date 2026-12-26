@@ -59,6 +59,62 @@ def test_spf_duplicate_records():
     assert f.status == "fail"
 
 
+class TxtFailsResolver(FakeResolver):
+    """Answers like FakeResolver, but TXT lookups for the given names fail (SERVFAIL / timeout)."""
+
+    def __init__(self, records, failing):
+        super().__init__(records)
+        self.failing = {n.lower() for n in failing}
+
+    def query(self, name, rtype):
+        if rtype == "TXT" and name.lower() in self.failing:
+            raise DnsError(f"DNS server failure for {name} TXT (SERVFAIL); couldn't check")
+        return super().query(name, rtype)
+
+
+def test_spf_lookup_count_reports_failed_include():
+    r = TxtFailsResolver({("ex.ca", "TXT"): ["v=spf1 include:a.net include:b.net -all"],
+                          ("a.net", "TXT"): ["v=spf1 ip4:1.1.1.1 -all"]}, ["b.net"])
+    failed = []
+    assert mail.count_spf_lookups(r, "ex.ca", failed=failed) == 2
+    assert failed == ["b.net"]
+
+
+def test_spf_failed_include_is_error_not_pass():
+    r = TxtFailsResolver({("ex.ca", "TXT"): ["v=spf1 include:a.net include:big.net -all"],
+                          ("a.net", "TXT"): ["v=spf1 ip4:1.1.1.1 -all"]}, ["big.net"])
+    f = mail.check_spf(r, "ex.ca", True)
+    assert f.status == "error"
+    assert "big.net" in f.detail and "at least 2" in f.detail
+    assert f.data["unresolved"] == ["big.net"]
+
+
+def test_spf_failed_include_still_fails_when_over_limit():
+    # Already more than 10 without the failed include, so the record is broken either way.
+    incs = " ".join(f"include:i{i}.net" for i in range(11))
+    r = TxtFailsResolver({("ex.ca", "TXT"): [f"v=spf1 {incs} include:down.net -all"]}, ["down.net"])
+    f = mail.check_spf(r, "ex.ca", True)
+    assert f.status == "fail" and "limit is 10" in f.detail
+
+
+def test_spf_failed_include_keeps_plus_all_critical():
+    r = TxtFailsResolver({("ex.ca", "TXT"): ["v=spf1 include:down.net +all"]}, ["down.net"])
+    f = mail.check_spf(r, "ex.ca", True)
+    assert f.status == "fail" and f.severity == "critical"
+
+
+def test_spf_failed_include_keeps_weak_all_warning():
+    r = TxtFailsResolver({("ex.ca", "TXT"): ["v=spf1 include:down.net ?all"]}, ["down.net"])
+    assert mail.check_spf(r, "ex.ca", True).status == "warn"
+
+
+def test_spf_all_includes_answer_still_passes():
+    r = TxtFailsResolver({("ex.ca", "TXT"): ["v=spf1 include:a.net -all"],
+                          ("a.net", "TXT"): ["v=spf1 ip4:1.1.1.1 -all"]}, [])
+    f = mail.check_spf(r, "ex.ca", True)
+    assert f.status == "pass" and "unresolved" not in f.data
+
+
 # ---------- DMARC ----------
 
 @pytest.mark.parametrize("rec,status", [

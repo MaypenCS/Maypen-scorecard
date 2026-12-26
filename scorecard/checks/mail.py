@@ -35,8 +35,13 @@ def parse_spf(record: str) -> dict:
     return {"all": all_q, "includes": includes, "redirect": redirect, "lookups": lookups}
 
 
-def count_spf_lookups(r: DnsLookup, domain: str, depth: int = 0, seen: set | None = None) -> int:
-    """Recursively count DNS-querying mechanisms (RFC 7208 limit is 10)."""
+def count_spf_lookups(r: DnsLookup, domain: str, depth: int = 0, seen: set | None = None,
+                      failed: list | None = None) -> int:
+    """Recursively count DNS-querying mechanisms (RFC 7208 limit is 10).
+
+    If a lookup fails (timeout, SERVFAIL), that name's own lookups can't be counted,
+    so the total is only a lower bound. Pass a list as ``failed`` to collect those names.
+    """
     seen = seen if seen is not None else set()
     if depth > 10 or domain in seen:
         return 0
@@ -44,13 +49,15 @@ def count_spf_lookups(r: DnsLookup, domain: str, depth: int = 0, seen: set | Non
     try:
         recs = [t for t in _txt(r, domain) if t.lower().startswith("v=spf1")]
     except DnsError:
+        if failed is not None:
+            failed.append(domain)
         return 0
     if not recs:
         return 0
     p = parse_spf(recs[0])
     total = p["lookups"]
     for inc in p["includes"] + ([p["redirect"]] if p["redirect"] else []):
-        total += count_spf_lookups(r, inc, depth + 1, seen)
+        total += count_spf_lookups(r, inc, depth + 1, seen, failed)
     return total
 
 
@@ -75,8 +82,11 @@ def check_spf(r: DnsLookup, domain: str, has_mx: bool) -> Finding:
         return f
     rec = recs[0]
     p = parse_spf(rec)
-    lookups = count_spf_lookups(r, domain)
+    failed: list[str] = []
+    lookups = count_spf_lookups(r, domain, failed=failed)
     f.data = {"record": rec, "lookups": lookups, "all": p["all"]}
+    if failed:
+        f.data["unresolved"] = failed
     if p["all"] == "+":
         f.status, f.severity = FAIL, "critical"
         f.detail = f"SPF ends in '+all' — this authorises the entire internet to send as {domain}."
@@ -97,6 +107,12 @@ def check_spf(r: DnsLookup, domain: str, has_mx: bool) -> Finding:
         f.status = PASS
         f.detail = f"SPF delegates via redirect ({lookups} lookups): {rec}"
         f.owner_fix = f.tech_fix = ""
+    if failed and f.status == PASS:
+        # The count is only a lower bound, so we can't say the record is within the limit.
+        f.status = ERROR
+        f.detail = (f"Couldn't finish counting SPF lookups (limit is 10): the DNS lookup failed for "
+                    f"{', '.join(failed)}. Counted at least {lookups}. Record: {rec}")
+        f.tech_fix = f"Run the scan again later. If it fails again, check that {', '.join(failed)} publishes a valid SPF record."
     return f
 
 

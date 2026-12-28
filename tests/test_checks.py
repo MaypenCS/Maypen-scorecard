@@ -179,6 +179,56 @@ def test_dkim_found():
     assert mail.check_dkim(r, "ex.ca").status == "pass"
 
 
+class AllFailsResolver(FakeResolver):
+    """Every lookup fails (SERVFAIL / timeout)."""
+
+    def query(self, name, rtype):
+        raise DnsError(f"DNS server failure for {name} {rtype} (SERVFAIL); couldn't check")
+
+
+def test_dkim_all_lookups_failed_is_error_not_not_found():
+    f = mail.check_dkim(AllFailsResolver({}), "ex.ca")
+    assert f.status == "error"
+    assert "Couldn't check DKIM" in f.detail and "No DKIM key found" not in f.detail
+    assert f.data["selectors"] == [] and len(f.data["unresolved"]) == len(mail.DKIM_SELECTORS)
+
+
+def test_dkim_some_lookups_failed_says_list_may_be_incomplete():
+    r = TxtFailsResolver({}, ["google._domainkey.ex.ca", "selector1._domainkey.ex.ca"])
+    f = mail.check_dkim(r, "ex.ca")
+    assert f.status == "info"
+    assert "No DKIM key found" in f.detail and "failed for 2 of" in f.detail
+    assert f.data["unresolved"] == ["google", "selector1"]
+
+
+def test_dkim_found_despite_other_failed_selectors_still_passes():
+    r = TxtFailsResolver({("s1-ionos._domainkey.ex.ca", "CNAME"): ["s1.dkim.ionos.com."]},
+                         ["google._domainkey.ex.ca"])
+    f = mail.check_dkim(r, "ex.ca")
+    assert f.status == "pass" and f.data["selectors"] == ["s1-ionos"]
+
+
+def test_dkim_nothing_found_and_all_answered_is_unchanged():
+    f = mail.check_dkim(FakeResolver({}), "ex.ca")
+    assert f.status == "info" and "unresolved" not in f.data
+    assert "may be incomplete" not in f.detail
+
+
+def test_dkim_failed_lookups_never_change_the_score():
+    # error and info are both unscored, so a failed DKIM lookup can't raise or lower the grade.
+    recs = {("ex.ca", "MX"): ["10 mx.ex.ca."], ("ex.ca", "TXT"): ["v=spf1 mx -all"]}
+    answered = score(mail.run(FakeResolver(recs), "ex.ca"))
+
+    class DkimFails(FakeResolver):
+        def query(self, name, rtype):
+            if "._domainkey." in name:
+                raise DnsError("SERVFAIL")
+            return super().query(name, rtype)
+
+    failed = score(mail.run(DkimFails(recs), "ex.ca"))
+    assert failed["score"] == answered["score"]
+
+
 # ---------- DNS / RDAP ----------
 
 def test_rdap_expiry():

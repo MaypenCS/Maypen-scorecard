@@ -67,7 +67,7 @@ DNS lookups only. DKIM, MTA-STS and TLS-RPT run only if the domain has real MX r
 | `spf` | SPF record | 3 | Exactly one `v=spf1` record ending in `-all` or `~all`, ≤10 DNS lookups (counted recursively through `include:`/`redirect=`); or a record that delegates with `redirect=` | No SPF **and** no MX (should publish `v=spf1 -all`) → medium; or record ending in `?all` or with no `all` and no `redirect` → medium | No SPF while MX exists; more than one SPF record; more than 10 lookups; `+all` (**critical**) | high (critical for `+all`) |
 | `dmarc` | DMARC policy at `_dmarc.<domain>` | 4 | `p=reject` (any `pct`), or `p=quarantine` with `pct` 100 or absent | `p=quarantine` with `pct` < 100; `p=none` | No record; more than one record; missing or invalid `p=` | high (medium for warns) |
 | `dmarc_rua` | DMARC aggregate reports | 1 | `rua=` present | No `rua=` | — | low |
-| `dkim` | DKIM key on common selectors | 2 | A key (TXT with `p=`) or CNAME found on any of 19 common selectors (`google`, `selector1`, `s1-ionos`, …) | — | — (not found = **info, not scored**) | medium |
+| `dkim` | DKIM key on common selectors | 2 | A key (TXT with `p=`) or CNAME found on any of 19 common selectors (`google`, `selector1`, `s1-ionos`, …) | — | — (not found = **info, not scored**; every lookup failed = **error, not scored**) | medium |
 | `mta_sts` | `_mta-sts` TXT record (`v=STSv1`) | 1 | Published | Not published | — | low |
 | `tls_rpt` | `_smtp._tls` TXT record (`v=TLSRPTv1`) | 1 | Published | Not published | — | low |
 
@@ -120,7 +120,7 @@ The subdomains themselves are never contacted.
 
 ### Errors
 
-If a check raises an exception, or a DNS lookup times out or the DNS server reports a failure (SERVFAIL or REFUSED from every server), the finding becomes `status = error`. A server failure is never read as "no record". For SPF, if the lookup for an `include:` or `redirect=` target fails, the lookup count is only a lower bound, so a record that would otherwise pass becomes `error`. A record that already fails (more than 10 lookups, or `+all`) or warns (`?all`) keeps that result. Errors are shown in the report but **do not count toward the score**.
+If a check raises an exception, or a DNS lookup times out or the DNS server reports a failure (SERVFAIL or REFUSED from every server), the finding becomes `status = error`. A server failure is never read as "no record". For SPF, if the lookup for an `include:` or `redirect=` target fails, the lookup count is only a lower bound, so a record that would otherwise pass becomes `error`. A record that already fails (more than 10 lookups, or `+all`) or warns (`?all`) keeps that result. For DKIM, if every selector lookup fails, `dkim` is `error` ("couldn't check") instead of "no key found"; if only some fail and no key is found, it stays `info` and names the selectors that couldn't be checked. Errors are shown in the report but **do not count toward the score**.
 
 ---
 

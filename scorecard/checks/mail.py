@@ -176,25 +176,37 @@ def check_dmarc(r: DnsLookup, domain: str) -> list[Finding]:
 # ---------------- DKIM / MTA-STS / TLS-RPT ----------------
 
 def check_dkim(r: DnsLookup, domain: str) -> Finding:
-    found = []
+    found, failed = [], []
     for sel in DKIM_SELECTORS:
         name = f"{sel}._domainkey.{domain}"
         try:
             txt = _txt(r, name)
             cname = r.query(name, "CNAME") if not txt else []
         except DnsError:
+            failed.append(sel)
             continue
         if any("p=" in t for t in txt) or cname:
             found.append(sel)
     f = Finding("dkim", CAT, "DKIM email signing", INFO, "medium", 2)
     if found:
         f.status, f.detail = PASS, f"DKIM key(s) found for selector(s): {', '.join(found)}"
+    elif failed and len(failed) == len(DKIM_SELECTORS):
+        # Not one lookup answered: we learned nothing, so don't say "no key found".
+        f.status = ERROR
+        f.detail = (f"Couldn't check DKIM: the DNS lookups failed for all {len(failed)} common selectors. "
+                    "Run the scan again later.")
+        f.tech_fix = "Run the scan again later. If it fails again, check that the domain's DNS servers answer."
     else:
         f.detail = ("No DKIM key found on common selectors. DKIM may still be set up under a custom selector — "
                     "confirm in your email provider's admin console.")
         f.tech_fix = "Enable DKIM signing in your mail provider and publish its selector record."
         f.owner_fix = "Ask your IT provider to confirm email signing (DKIM) is turned on."
+        if failed:
+            f.detail += (f" The DNS lookup failed for {len(failed)} of {len(DKIM_SELECTORS)} selectors "
+                         f"({', '.join(failed)}), so this list may be incomplete.")
     f.data = {"selectors": found}
+    if failed:
+        f.data["unresolved"] = failed
     return f
 
 

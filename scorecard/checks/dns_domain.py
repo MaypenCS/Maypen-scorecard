@@ -47,18 +47,38 @@ def check_dnssec(r: DnsLookup, domain: str) -> Finding:
     return f
 
 
+def caa_lookup_names(domain: str) -> list[str]:
+    """Names a CA checks for CAA, in order (RFC 8659 section 3): the name itself, then each parent.
+
+    Stops before the top-level domain, which never carries CAA for a customer.
+    """
+    labels = domain.split(".")
+    return [".".join(labels[i:]) for i in range(len(labels) - 1)]
+
+
 def check_caa(r: DnsLookup, domain: str) -> Finding:
     f = Finding("caa", CAT, "CAA certificate restriction", WARN, "low", 1,
                 owner_fix="Lock down which companies are allowed to issue website certificates for your domain.",
                 tech_fix=f'Add CAA records, e.g. {domain} CAA 0 issue "letsencrypt.org" (list every CA you use).')
-    try:
-        caa = r.query(domain, "CAA")
-    except DnsError as e:
-        f.status, f.detail = ERROR, str(e)
-        return f
+    # A CA uses the first CAA record set it finds walking up from the name, so a
+    # subdomain with no CAA of its own is covered by its parent domain's records.
+    caa, found_at = [], None
+    for name in caa_lookup_names(domain):
+        try:
+            caa = r.query(name, "CAA")
+        except DnsError as e:
+            f.status, f.detail = ERROR, str(e)
+            return f
+        if caa:
+            found_at = name
+            break
     if caa:
-        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, "CAA: " + "; ".join(caa), "", ""
+        f.status, f.owner_fix, f.tech_fix = PASS, "", ""
+        f.detail = "CAA: " + "; ".join(caa)
         f.data = {"caa": caa}
+        if found_at != domain:
+            f.detail = f"CAA (set on {found_at}, which covers {domain}): " + "; ".join(caa)
+            f.data["caa_from"] = found_at
     else:
         f.detail = "No CAA records — any certificate authority may issue certificates for this domain."
     return f

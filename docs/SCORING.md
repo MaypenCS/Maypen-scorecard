@@ -105,7 +105,7 @@ The "primary" host for the redirect and header checks is the first of apex/`www`
 |---|---|---|---|---|---|---|
 | `ns` | Nameserver count | 2 | 2 or more NS records | Exactly 1 | None | medium |
 | `dnssec` | DS record at the parent zone | 1 | DS present | No DS | — | low |
-| `caa` | CAA records | 1 | Any CAA record | None | — | low |
+| `caa` | CAA records on the name, or else on the nearest parent domain that has them (the way a CA looks them up, RFC 8659 §3) | 1 | Any CAA record on the name or a parent | None on the name or any parent | — | low |
 | `domain_expiry` | Registration expiry via RDAP (`rdap.org`) | 3 | ≥ 60 days left | 30–59 days left (high) | < 30 days left or already expired (**critical**) | critical |
 | | | | RDAP unavailable or no expiry published → **info, not scored** | | | |
 

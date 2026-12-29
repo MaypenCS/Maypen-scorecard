@@ -396,3 +396,65 @@ def test_ct_flags_microsoft_portals():
     f = exposure.check_ct("ex.ca", httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=entries))))
     assert set(f.data["ms_portals"]) == {"owa.ex.ca", "rdweb.ex.ca"}
     assert "NemesIIS" in f.detail and "mail.ex.ca" not in f.data["risky"]
+
+
+# ---------- CAA inheritance (RFC 8659 section 3) ----------
+
+class CaaFailsAt(FakeResolver):
+    def __init__(self, records, fail_name):
+        super().__init__(records)
+        self.fail_name = fail_name
+        self.asked = []
+
+    def query(self, name, rtype):
+        self.asked.append((name, rtype))
+        if rtype == "CAA" and name == self.fail_name:
+            raise DnsError(f"DNS timeout for {name} {rtype}")
+        return super().query(name, rtype)
+
+
+def test_caa_lookup_names_climb_to_registrable_parent():
+    assert dns_domain.caa_lookup_names("shop.ex.ca") == ["shop.ex.ca", "ex.ca"]
+    assert dns_domain.caa_lookup_names("a.b.ex.co.uk") == ["a.b.ex.co.uk", "b.ex.co.uk", "ex.co.uk", "co.uk"]
+    assert dns_domain.caa_lookup_names("ex.ca") == ["ex.ca"]
+
+
+def test_caa_subdomain_inherits_parent_records():
+    r = FakeResolver({("ex.ca", "CAA"): ['0 issue "letsencrypt.org"']})
+    f = dns_domain.check_caa(r, "shop.ex.ca")
+    assert f.status == "pass"
+    assert "set on ex.ca" in f.detail and "letsencrypt.org" in f.detail
+    assert f.data == {"caa": ['0 issue "letsencrypt.org"'], "caa_from": "ex.ca"}
+    assert f.owner_fix == "" and f.tech_fix == ""
+
+
+def test_caa_own_records_win_over_parent():
+    r = FakeResolver({("shop.ex.ca", "CAA"): ['0 issue "pki.goog"'],
+                      ("ex.ca", "CAA"): ['0 issue "letsencrypt.org"']})
+    f = dns_domain.check_caa(r, "shop.ex.ca")
+    assert f.status == "pass" and "pki.goog" in f.detail and "letsencrypt" not in f.detail
+    assert "caa_from" not in f.data
+
+
+def test_caa_apex_pass_detail_unchanged():
+    r = FakeResolver({("ex.ca", "CAA"): ['0 issue "letsencrypt.org"']})
+    f = dns_domain.check_caa(r, "ex.ca")
+    assert f.detail == 'CAA: 0 issue "letsencrypt.org"' and f.data == {"caa": ['0 issue "letsencrypt.org"']}
+
+
+def test_caa_none_anywhere_still_warns_and_never_asks_tld():
+    r = CaaFailsAt({}, fail_name=None)
+    f = dns_domain.check_caa(r, "shop.ex.ca")
+    assert f.status == "warn" and "No CAA records" in f.detail
+    assert [n for n, t in r.asked if t == "CAA"] == ["shop.ex.ca", "ex.ca"]
+
+
+def test_caa_parent_lookup_failure_is_error_not_missing():
+    r = CaaFailsAt({}, fail_name="ex.ca")
+    f = dns_domain.check_caa(r, "shop.ex.ca")
+    assert f.status == "error" and "ex.ca" in f.detail
+
+
+def test_caa_found_on_name_does_not_query_parent():
+    r = CaaFailsAt({("shop.ex.ca", "CAA"): ['0 issue "letsencrypt.org"']}, fail_name="ex.ca")
+    assert dns_domain.check_caa(r, "shop.ex.ca").status == "pass"

@@ -31,19 +31,42 @@ def check_ns(r: DnsLookup, domain: str) -> Finding:
     return f
 
 
+def zone_apex(r: DnsLookup, domain: str) -> str | None:
+    """The name of the DNS zone that holds `domain`: the nearest name, walking up, that has an SOA record.
+
+    DNSSEC is switched on per zone (a DS record at the zone's parent), so a subdomain such as
+    shop.example.ca that lives inside the example.ca zone has no DS of its own. Names with a CNAME
+    are never a zone apex. Returns None if no SOA is found below the top-level domain.
+    Raises DnsError if a lookup fails.
+    """
+    for name in caa_lookup_names(domain):  # the name, then each parent, stopping before the TLD
+        # The CNAME check only runs when an SOA came back: a resolver follows a CNAME, so the SOA
+        # may belong to the CNAME's target rather than to this name.
+        if r.query(name, "SOA") and not r.query(name, "CNAME"):
+            return name
+    return None
+
+
 def check_dnssec(r: DnsLookup, domain: str) -> Finding:
     f = Finding("dnssec", CAT, "DNSSEC", WARN, "low", 1,
                 owner_fix="Ask your domain registrar to enable DNSSEC, which stops attackers forging your DNS answers.",
                 tech_fix="Enable DNSSEC signing at your DNS host and publish the DS record at the registrar (Cloudflare: DNS → Settings → DNSSEC).")
     try:
-        ds = r.query(domain, "DS")
+        zone = zone_apex(r, domain) or domain
+        ds = r.query(zone, "DS")
     except DnsError as e:
         f.status, f.detail = ERROR, str(e)
         return f
+    if zone != domain:
+        f.data = {"zone": zone}
     if ds:
         f.status, f.detail, f.owner_fix, f.tech_fix = PASS, "DS record published at the parent zone.", "", ""
+        if zone != domain:
+            f.detail = f"{domain} is in the {zone} zone, which has a DS record published at its parent zone."
     else:
         f.detail = "No DS record — DNSSEC is not enabled."
+        if zone != domain:
+            f.detail = f"No DS record for {zone} (the zone {domain} is in) — DNSSEC is not enabled."
     return f
 
 

@@ -458,3 +458,143 @@ def test_caa_parent_lookup_failure_is_error_not_missing():
 def test_caa_found_on_name_does_not_query_parent():
     r = CaaFailsAt({("shop.ex.ca", "CAA"): ['0 issue "letsencrypt.org"']}, fail_name="ex.ca")
     assert dns_domain.check_caa(r, "shop.ex.ca").status == "pass"
+
+
+# ---------- DNSSEC is per zone: a subdomain is checked at its zone apex ----------
+
+class FailsOn(FakeResolver):
+    def __init__(self, records, fail=None):
+        super().__init__(records)
+        self.fail = fail
+        self.asked = []
+
+    def query(self, name, rtype):
+        self.asked.append((name, rtype))
+        if (name, rtype) == self.fail:
+            raise DnsError(f"DNS timeout for {name} {rtype}")
+        return super().query(name, rtype)
+
+
+SOA = "ns1.ex.ca. hostmaster.ex.ca. 1 7200 3600 1209600 300"
+DS = "2371 13 2 AABBCCDD"
+
+
+def test_zone_apex_is_nearest_name_with_soa():
+    r = FakeResolver({("ex.ca", "SOA"): [SOA]})
+    assert dns_domain.zone_apex(r, "shop.ex.ca") == "ex.ca"
+    assert dns_domain.zone_apex(r, "ex.ca") == "ex.ca"
+    assert dns_domain.zone_apex(FakeResolver({}), "shop.ex.ca") is None
+
+
+def test_zone_apex_skips_a_cname_whose_target_has_soa():
+    r = FakeResolver({("shop.ex.ca", "SOA"): [SOA], ("shop.ex.ca", "CNAME"): ["other.net."],
+                      ("ex.ca", "SOA"): [SOA]})
+    assert dns_domain.zone_apex(r, "shop.ex.ca") == "ex.ca"
+
+
+def test_dnssec_subdomain_passes_when_its_zone_is_signed():
+    r = FakeResolver({("ex.ca", "SOA"): [SOA], ("ex.ca", "DS"): [DS]})
+    f = dns_domain.check_dnssec(r, "shop.ex.ca")
+    assert f.status == "pass" and "ex.ca zone" in f.detail
+    assert f.data == {"zone": "ex.ca"} and f.owner_fix == ""
+
+
+def test_dnssec_subdomain_warns_naming_the_unsigned_zone():
+    r = FakeResolver({("ex.ca", "SOA"): [SOA]})
+    f = dns_domain.check_dnssec(r, "shop.ex.ca")
+    assert f.status == "warn" and "No DS record for ex.ca" in f.detail
+
+
+def test_dnssec_delegated_subzone_is_judged_on_its_own_ds():
+    # shop.ex.ca is its own zone (has SOA) and is unsigned, even though ex.ca is signed.
+    r = FakeResolver({("shop.ex.ca", "SOA"): [SOA], ("ex.ca", "SOA"): [SOA], ("ex.ca", "DS"): [DS]})
+    f = dns_domain.check_dnssec(r, "shop.ex.ca")
+    assert f.status == "warn" and f.detail == "No DS record — DNSSEC is not enabled."
+
+
+def test_dnssec_apex_results_are_unchanged():
+    signed = FakeResolver({("ex.ca", "SOA"): [SOA], ("ex.ca", "DS"): [DS]})
+    f = dns_domain.check_dnssec(signed, "ex.ca")
+    assert f.status == "pass" and f.detail == "DS record published at the parent zone." and f.data == {}
+    f = dns_domain.check_dnssec(FakeResolver({("ex.ca", "SOA"): [SOA]}), "ex.ca")
+    assert f.status == "warn" and f.detail == "No DS record — DNSSEC is not enabled."
+
+
+def test_dnssec_no_soa_found_falls_back_to_the_name():
+    r = FailsOn({("shop.ex.ca", "DS"): [DS]})
+    assert dns_domain.check_dnssec(r, "shop.ex.ca").status == "pass"
+    assert ("shop.ex.ca", "DS") in r.asked
+
+
+def test_dnssec_failed_soa_lookup_is_error_not_unsigned():
+    r = FailsOn({("ex.ca", "SOA"): [SOA], ("ex.ca", "DS"): [DS]}, fail=("ex.ca", "SOA"))
+    f = dns_domain.check_dnssec(r, "shop.ex.ca")
+    assert f.status == "error" and "ex.ca" in f.detail
+
+
+# ---------- DMARC: a subdomain with no record uses its parent's policy ----------
+
+def test_dmarc_lookup_names():
+    assert mail.dmarc_lookup_names("a.shop.ex.ca") == ["a.shop.ex.ca", "shop.ex.ca", "ex.ca"]
+    assert mail.dmarc_lookup_names("ex.ca") == ["ex.ca"]
+
+
+def test_dmarc_subdomain_uses_parent_p():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject; rua=mailto:d@ex.ca"]})
+    f, rua = mail.check_dmarc(r, "shop.ex.ca")
+    assert f.status == "pass" and rua.status == "pass"
+    assert f.data["dmarc_from"] == "ex.ca" and f.data["policy_tag"] == "p"
+    assert "_dmarc.ex.ca" in f.detail and "shop.ex.ca" in f.detail
+
+
+def test_dmarc_subdomain_uses_parent_sp_over_p():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject; sp=none; rua=mailto:d@ex.ca"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "warn" and f.data["policy"] == "none" and f.data["policy_tag"] == "sp"
+    assert "sp=none" in f.detail and "_dmarc.ex.ca" in f.tech_fix
+
+
+def test_dmarc_apex_ignores_sp():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject; sp=none"]})
+    f = mail.check_dmarc(r, "ex.ca")[0]
+    assert f.status == "pass" and "dmarc_from" not in f.data
+
+
+def test_dmarc_subdomain_own_record_wins():
+    r = FakeResolver({("_dmarc.shop.ex.ca", "TXT"): ["v=DMARC1; p=none"],
+                      ("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "warn" and "dmarc_from" not in f.data
+
+
+def test_dmarc_nearest_parent_wins():
+    r = FakeResolver({("_dmarc.shop.ex.ca", "TXT"): ["v=DMARC1; p=quarantine"],
+                      ("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=none"]})
+    f = mail.check_dmarc(r, "a.shop.ex.ca")[0]
+    assert f.status == "pass" and f.data["dmarc_from"] == "shop.ex.ca"
+
+
+def test_dmarc_non_dmarc_txt_is_not_a_record():
+    r = FakeResolver({("_dmarc.shop.ex.ca", "TXT"): ["some-verification=abc"],
+                      ("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "pass" and f.data["dmarc_from"] == "ex.ca"
+
+
+def test_dmarc_subdomain_no_record_anywhere_fails():
+    r = FailsOn({})
+    f = mail.check_dmarc(r, "shop.ex.ca")
+    assert f[0].status == "fail" and len(f) == 1
+    assert ("_dmarc.ex.ca", "TXT") in r.asked and not any(n == "_dmarc.ca" for n, _ in r.asked)
+
+
+def test_dmarc_parent_lookup_failure_is_error():
+    r = FailsOn({}, fail=("_dmarc.ex.ca", "TXT"))
+    f = mail.check_dmarc(r, "shop.ex.ca")
+    assert f[0].status == "error" and len(f) == 1
+
+
+def test_dmarc_parent_multiple_records_fails():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject", "v=DMARC1; p=none"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "fail" and "_dmarc.ex.ca" in f.tech_fix

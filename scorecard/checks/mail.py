@@ -127,48 +127,80 @@ def parse_tags(record: str) -> dict[str, str]:
     return out
 
 
+def dmarc_lookup_names(domain: str) -> list[str]:
+    """Names whose _dmarc record can apply to this domain, in order: the name itself, then each parent.
+
+    A receiver that finds no DMARC record for a subdomain uses the policy of the
+    domain above it (RFC 7489 section 6.6.3; DMARCbis does the same by walking up the
+    DNS tree). Stops before the top-level domain.
+    """
+    labels = domain.split(".")
+    return [".".join(labels[i:]) for i in range(len(labels) - 1)]
+
+
+def _is_dmarc(t: str) -> bool:
+    return t.lower().replace(" ", "").startswith("v=dmarc1")
+
+
 def check_dmarc(r: DnsLookup, domain: str) -> list[Finding]:
     f = Finding("dmarc", CAT, "DMARC anti-spoofing policy", FAIL, "high", 4,
                 owner_fix="Turn on DMARC so email providers reject messages that fake your business's address.",
                 tech_fix=f'Add TXT at _dmarc.{domain}: "v=DMARC1; p=none; rua=mailto:dmarc@{domain}", review reports, then move to p=quarantine and p=reject.')
     rua = Finding("dmarc_rua", CAT, "DMARC reporting", INFO, "low", 1)
-    try:
-        recs = [t for t in _txt(r, f"_dmarc.{domain}") if t.lower().replace(" ", "").startswith("v=dmarc1")]
-    except DnsError as e:
-        f.status, f.detail = ERROR, str(e)
-        return [f]
+    recs, found_at = [], None
+    for name in dmarc_lookup_names(domain):
+        try:
+            recs = [t for t in _txt(r, f"_dmarc.{name}") if _is_dmarc(t)]
+        except DnsError as e:
+            f.status, f.detail = ERROR, str(e)
+            return [f]
+        if recs:
+            found_at = name
+            break
     if not recs:
         f.detail = "No DMARC record — anyone can send email that appears to come from this domain."
         return [f]
+    inherited = found_at != domain
+    where = f"_dmarc.{found_at}"
     if len(recs) > 1:
         f.detail = "Multiple DMARC records — receivers ignore DMARC entirely in this case."
-        f.tech_fix = "Keep exactly one TXT record at _dmarc."
+        if inherited:
+            f.detail = f"Multiple DMARC records at {where} (which covers {domain}) — receivers ignore DMARC entirely in this case."
+        f.tech_fix = f"Keep exactly one TXT record at {where}."
         return [f]
     tags = parse_tags(recs[0])
-    pol = tags.get("p", "").lower()
+    # A parent domain's record applies to its subdomains through sp=, or p= when sp= is absent.
+    tag = "sp" if inherited and "sp" in tags else "p"
+    pol = tags.get(tag, "").lower()
     pct = tags.get("pct", "100")
     f.data = {"record": recs[0], "policy": pol, "pct": pct}
+    via = ""
+    if inherited:
+        f.data.update({"dmarc_from": found_at, "policy_tag": tag})
+        via = f" (from {where}, which covers {domain})"
     if pol == "reject" or (pol == "quarantine" and pct == "100"):
-        f.status, f.detail = PASS, f"Enforcing policy p={pol}: {recs[0]}"
+        f.status, f.detail = PASS, f"Enforcing policy {tag}={pol}{via}: {recs[0]}"
         f.owner_fix = f.tech_fix = ""
     elif pol == "quarantine":
         f.status, f.severity = WARN, "medium"
-        f.detail = f"p=quarantine but only applied to {pct}% of mail."
+        f.detail = f"{tag}=quarantine{via} but only applied to {pct}% of mail."
         f.tech_fix = "Raise pct to 100, then move to p=reject."
     elif pol == "none":
         f.status, f.severity = WARN, "medium"
-        f.detail = "p=none — monitoring only; spoofed mail is still delivered."
+        f.detail = f"{tag}=none{via} — monitoring only; spoofed mail is still delivered."
         f.owner_fix = "Your anti-spoofing policy is in watch-only mode. Switch it to block mode once reports look clean."
-        f.tech_fix = "After reviewing aggregate reports, change p=none to p=quarantine, then p=reject."
+        f.tech_fix = f"After reviewing aggregate reports, change {tag}=none to {tag}=quarantine, then {tag}=reject."
     else:
-        f.detail = f"DMARC record has an invalid or missing p= tag: {recs[0]}"
-        f.tech_fix = "Set p=none, p=quarantine or p=reject."
+        f.detail = f"DMARC record{via} has an invalid or missing {tag}= tag: {recs[0]}"
+        f.tech_fix = f"Set {tag}=none, {tag}=quarantine or {tag}=reject."
+    if inherited and f.tech_fix:
+        f.tech_fix += f" Change it in the record at {where}, or publish a record at _dmarc.{domain}."
     if tags.get("rua"):
         rua.status, rua.detail = PASS, f"Aggregate reports go to {tags['rua']}"
     else:
         rua.status, rua.severity = WARN, "low"
         rua.detail = "No rua= address, so nobody receives reports about who is sending as this domain."
-        rua.tech_fix = f"Add rua=mailto:dmarc@{domain} (or a DMARC report service) to the DMARC record."
+        rua.tech_fix = f"Add rua=mailto:dmarc@{found_at} (or a DMARC report service) to the DMARC record at {where}."
         rua.owner_fix = "Get monthly reports showing who is sending email using your name."
     return [f, rua]
 

@@ -65,7 +65,7 @@ DNS lookups only. DKIM, MTA-STS and TLS-RPT run only if the domain has real MX r
 |---|---|---|---|---|---|---|
 | `mx` | Mail servers listed | 0 | — (info only) | — | — | — |
 | `spf` | SPF record | 3 | Exactly one `v=spf1` record ending in `-all` or `~all`, ≤10 DNS lookups (counted recursively through `include:`/`redirect=`); or a record that delegates with `redirect=` | No SPF **and** no MX (should publish `v=spf1 -all`) → medium; or record ending in `?all` or with no `all` and no `redirect` → medium | No SPF while MX exists; more than one SPF record; more than 10 lookups; `+all` (**critical**) | high (critical for `+all`) |
-| `dmarc` | DMARC policy at `_dmarc.<domain>` | 4 | `p=reject` (any `pct`), or `p=quarantine` with `pct` 100 or absent | `p=quarantine` with `pct` < 100; `p=none` | No record; more than one record; missing or invalid `p=` | high (medium for warns) |
+| `dmarc` | DMARC policy at `_dmarc.<domain>`; if a subdomain has none, the nearest parent's record applies, using its `sp=` (or `p=` when `sp=` is absent), as receivers do (RFC 7489 §6.6.3) | 4 | `p=reject` (any `pct`), or `p=quarantine` with `pct` 100 or absent | `p=quarantine` with `pct` < 100; `p=none` | No record; more than one record; missing or invalid `p=` | high (medium for warns) |
 | `dmarc_rua` | DMARC aggregate reports | 1 | `rua=` present | No `rua=` | — | low |
 | `dkim` | DKIM key on common selectors | 2 | A key (TXT with `p=`) or CNAME found on any of 19 common selectors (`google`, `selector1`, `s1-ionos`, …) | — | — (not found = **info, not scored**; every lookup failed = **error, not scored**) | medium |
 | `mta_sts` | `_mta-sts` TXT record (`v=STSv1`) | 1 | Published | Not published | — | low |

@@ -530,3 +530,71 @@ def test_dnssec_failed_soa_lookup_is_error_not_unsigned():
     r = FailsOn({("ex.ca", "SOA"): [SOA], ("ex.ca", "DS"): [DS]}, fail=("ex.ca", "SOA"))
     f = dns_domain.check_dnssec(r, "shop.ex.ca")
     assert f.status == "error" and "ex.ca" in f.detail
+
+
+# ---------- DMARC: a subdomain with no record uses its parent's policy ----------
+
+def test_dmarc_lookup_names():
+    assert mail.dmarc_lookup_names("a.shop.ex.ca") == ["a.shop.ex.ca", "shop.ex.ca", "ex.ca"]
+    assert mail.dmarc_lookup_names("ex.ca") == ["ex.ca"]
+
+
+def test_dmarc_subdomain_uses_parent_p():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject; rua=mailto:d@ex.ca"]})
+    f, rua = mail.check_dmarc(r, "shop.ex.ca")
+    assert f.status == "pass" and rua.status == "pass"
+    assert f.data["dmarc_from"] == "ex.ca" and f.data["policy_tag"] == "p"
+    assert "_dmarc.ex.ca" in f.detail and "shop.ex.ca" in f.detail
+
+
+def test_dmarc_subdomain_uses_parent_sp_over_p():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject; sp=none; rua=mailto:d@ex.ca"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "warn" and f.data["policy"] == "none" and f.data["policy_tag"] == "sp"
+    assert "sp=none" in f.detail and "_dmarc.ex.ca" in f.tech_fix
+
+
+def test_dmarc_apex_ignores_sp():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject; sp=none"]})
+    f = mail.check_dmarc(r, "ex.ca")[0]
+    assert f.status == "pass" and "dmarc_from" not in f.data
+
+
+def test_dmarc_subdomain_own_record_wins():
+    r = FakeResolver({("_dmarc.shop.ex.ca", "TXT"): ["v=DMARC1; p=none"],
+                      ("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "warn" and "dmarc_from" not in f.data
+
+
+def test_dmarc_nearest_parent_wins():
+    r = FakeResolver({("_dmarc.shop.ex.ca", "TXT"): ["v=DMARC1; p=quarantine"],
+                      ("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=none"]})
+    f = mail.check_dmarc(r, "a.shop.ex.ca")[0]
+    assert f.status == "pass" and f.data["dmarc_from"] == "shop.ex.ca"
+
+
+def test_dmarc_non_dmarc_txt_is_not_a_record():
+    r = FakeResolver({("_dmarc.shop.ex.ca", "TXT"): ["some-verification=abc"],
+                      ("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "pass" and f.data["dmarc_from"] == "ex.ca"
+
+
+def test_dmarc_subdomain_no_record_anywhere_fails():
+    r = FailsOn({})
+    f = mail.check_dmarc(r, "shop.ex.ca")
+    assert f[0].status == "fail" and len(f) == 1
+    assert ("_dmarc.ex.ca", "TXT") in r.asked and not any(n == "_dmarc.ca" for n, _ in r.asked)
+
+
+def test_dmarc_parent_lookup_failure_is_error():
+    r = FailsOn({}, fail=("_dmarc.ex.ca", "TXT"))
+    f = mail.check_dmarc(r, "shop.ex.ca")
+    assert f[0].status == "error" and len(f) == 1
+
+
+def test_dmarc_parent_multiple_records_fails():
+    r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject", "v=DMARC1; p=none"]})
+    f = mail.check_dmarc(r, "shop.ex.ca")[0]
+    assert f.status == "fail" and "_dmarc.ex.ca" in f.tech_fix

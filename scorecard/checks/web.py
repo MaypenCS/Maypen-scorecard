@@ -6,6 +6,7 @@ manually and only within the scanned domain and its www host.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -196,18 +197,70 @@ def stack_finding(resp: httpx.Response) -> Finding:
     return f
 
 
-def check_security_txt(client: httpx.Client, host: str, allowed: set[str]) -> Finding:
-    f = Finding("security_txt", CAT, "security.txt contact", WARN, "low", 1,
-                tech_fix=f"Publish https://{host}/.well-known/security.txt with Contact: and Expires: fields (RFC 9116).",
+def parse_security_txt(text: str) -> dict[str, list[str]]:
+    """Fields of a security.txt file (RFC 9116): field names are case-insensitive, one per line.
+
+    Comments (#) are skipped. A PGP-signed file works too: its fields are still at line starts.
+    """
+    fields: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        name, value = line.split(":", 1)
+        if " " in name.strip():
+            continue
+        fields.setdefault(name.strip().lower(), []).append(value.strip())
+    return fields
+
+
+def _parse_expires(value: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def check_security_txt(client: httpx.Client, host: str, allowed: set[str], now: datetime | None = None) -> Finding:
+    now = now or datetime.now(timezone.utc)
+    fix = f"Publish https://{host}/.well-known/security.txt as plain text with Contact: and Expires: fields (RFC 9116)."
+    f = Finding("security_txt", CAT, "security.txt contact", WARN, "low", 1, tech_fix=fix,
                 owner_fix="Publish a contact so people who find a security problem know how to tell you.")
     try:
         resp, _ = fetch(client, f"https://{host}/.well-known/security.txt", allowed, max_hops=2)
     except httpx.HTTPError:
         resp = None
-    if resp is not None and resp.status_code == 200 and "contact:" in resp.text[:5000].lower():
-        f.status, f.detail, f.owner_fix, f.tech_fix = PASS, "security.txt published with a Contact field.", "", ""
-    else:
-        f.detail = "No valid /.well-known/security.txt."
+    if resp is None or resp.status_code != 200:
+        f.detail = "No /.well-known/security.txt."
+        return f
+    ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ctype and ctype != "text/plain":
+        # Many sites answer every path with their homepage; that isn't a security.txt.
+        f.detail = f"/.well-known/security.txt is served as {ctype}, not text/plain, so it isn't a valid security.txt."
+        return f
+    fields = parse_security_txt(resp.text[:32768])
+    contacts = fields.get("contact", [])
+    if not contacts:
+        f.detail = "/.well-known/security.txt has no Contact: field."
+        return f
+    f.data = {"contact": contacts}
+    expires = fields.get("expires", [])
+    exp = _parse_expires(expires[0]) if len(expires) == 1 else None
+    if len(expires) != 1 or exp is None:
+        f.detail = ("security.txt has a Contact field but no valid Expires: field "
+                    "(RFC 9116 requires exactly one, e.g. Expires: 2027-12-31T23:59:59Z).")
+        f.tech_fix = "Add one Expires: line with a date less than a year ahead, and update it before it passes."
+        f.owner_fix = "Your security contact file is missing its expiry date. Add one so people know it's current."
+        return f
+    f.data["expires"] = exp.isoformat()
+    if exp <= now:
+        f.detail = f"security.txt expired on {exp.date().isoformat()}, so its contact details may be out of date."
+        f.tech_fix = "Update the Expires: date (less than a year ahead) and check the Contact: details are still right."
+        f.owner_fix = "Your security contact file has expired. Check the contact details and update its date."
+        return f
+    f.status, f.owner_fix, f.tech_fix = PASS, "", ""
+    f.detail = f"security.txt published with a Contact field; expires {exp.date().isoformat()}."
     return f
 
 

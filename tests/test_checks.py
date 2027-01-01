@@ -270,7 +270,7 @@ def _site(req: httpx.Request):
     if req.url.scheme == "http":
         return httpx.Response(301, headers={"location": f"https://{req.url.host}/"})
     if req.url.path == "/.well-known/security.txt":
-        return httpx.Response(200, text="Contact: mailto:sec@ex.ca\nExpires: 2027-01-01T00:00:00Z")
+        return httpx.Response(200, text="Contact: mailto:sec@ex.ca\nExpires: 2099-01-01T00:00:00Z")
     return httpx.Response(200, headers={"strict-transport-security": "max-age=31536000", "x-content-type-options": "nosniff",
                                         "server": "Apache/2.4.41 (Ubuntu)"}, text="<html></html>")
 
@@ -598,3 +598,66 @@ def test_dmarc_parent_multiple_records_fails():
     r = FakeResolver({("_dmarc.ex.ca", "TXT"): ["v=DMARC1; p=reject", "v=DMARC1; p=none"]})
     f = mail.check_dmarc(r, "shop.ex.ca")[0]
     assert f.status == "fail" and "_dmarc.ex.ca" in f.tech_fix
+
+
+# ---------- security.txt follows RFC 9116: plain text, Contact, one valid Expires ----------
+
+NOW = datetime(2027, 1, 1, tzinfo=timezone.utc)
+
+
+def _sectxt(text, ctype="text/plain; charset=utf-8", status=200):
+    def handler(req):
+        return httpx.Response(status, headers={"content-type": ctype}, content=text.encode())
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _st(text, **kw):
+    return web.check_security_txt(_sectxt(text, **kw), "ex.ca", {"ex.ca"}, now=NOW)
+
+
+def test_security_txt_valid_passes():
+    f = _st("Contact: mailto:sec@ex.ca\nExpires: 2027-11-26T12:00:00Z\n")
+    assert f.status == "pass" and "2027-11-26" in f.detail
+    assert f.data["contact"] == ["mailto:sec@ex.ca"]
+
+
+def test_security_txt_field_names_case_insensitive_and_comments():
+    f = _st("# our policy\ncontact: https://ex.ca/report\nEXPIRES: 2027-06-01T00:00:00+00:00\n")
+    assert f.status == "pass"
+
+
+def test_security_txt_pgp_signed_passes():
+    f = _st("-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nContact: mailto:sec@ex.ca\n"
+            "Expires: 2027-11-26T12:00:00Z\n-----BEGIN PGP SIGNATURE-----\nabc\n-----END PGP SIGNATURE-----\n")
+    assert f.status == "pass"
+
+
+def test_security_txt_expired_warns():
+    f = _st("Contact: mailto:sec@ex.ca\nExpires: 2026-12-31T23:59:59Z\n")
+    assert f.status == "warn" and "expired on 2026-12-31" in f.detail
+
+
+def test_security_txt_missing_expires_warns():
+    f = _st("Contact: mailto:sec@ex.ca\n")
+    assert f.status == "warn" and "Expires" in f.detail
+
+
+def test_security_txt_bad_or_duplicate_expires_warns():
+    assert _st("Contact: mailto:a@ex.ca\nExpires: next year\n").status == "warn"
+    assert _st("Contact: mailto:a@ex.ca\nExpires: 2027-06-01T00:00:00Z\nExpires: 2027-07-01T00:00:00Z\n").status == "warn"
+
+
+def test_security_txt_html_page_is_not_security_txt():
+    # A site that answers every path with its homepage, which mentions "Contact:".
+    f = _st("<html><body>Contact: hello@ex.ca Expires: 2027-11-26T12:00:00Z</body></html>", ctype="text/html")
+    assert f.status == "warn" and "text/html" in f.detail
+
+
+def test_security_txt_contact_must_start_a_line():
+    f = _st("Please Contact: nobody\nExpires: 2027-11-26T12:00:00Z\n")
+    assert f.status == "warn" and "no Contact" in f.detail
+
+
+def test_security_txt_404_warns():
+    f = _st('{"detail":"Not Found"}', ctype="application/json", status=404)
+    assert f.status == "warn" and "No /.well-known/security.txt" in f.detail

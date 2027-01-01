@@ -95,7 +95,7 @@ Runs for the apex and `www` hosts that resolve **only** to public IP addresses. 
 | `version_leak` | Version numbers in `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Generator` | 1 | No `digits.digits` pattern in those headers | Version numbers shown | — | low |
 | `iis_aspnet` | Microsoft IIS / classic ASP.NET signs on the homepage response already fetched (no extra request): `Server: Microsoft-IIS`, `X-Powered-By: ASP.NET`, `X-AspNet-Version`, `X-AspNetMvc-Version`, ASP.NET cookies, `__VIEWSTATE` / `__EVENTVALIDATION`, `WebResource.axd` / `ScriptResource.axd`, `.aspx` links. Flags exposure to NemesIIS (CVE-2026-142748); patch status can't be seen from outside, so never **fail** | 2 / 1 | — | Classic ASP.NET signs → **warn, high, weight 2**. IIS only → **warn, medium, weight 1** | — | high |
 | | | | No IIS signs, or `Server: Kestrel` (ASP.NET Core, not affected) → **info, weight 0** (absence earns no points: a CDN can hide the server) | | | |
-| `security_txt` | `/.well-known/security.txt` with a `Contact:` line | 1 | HTTP 200 and `Contact:` in the first 5,000 characters | Missing/invalid | — | low |
+| `security_txt` | `/.well-known/security.txt` per RFC 9116 | 1 | HTTP 200, served as `text/plain`, a `Contact:` field and exactly one valid `Expires:` date still in the future | Missing; not plain text (e.g. the homepage served for every path); no `Contact:`; `Expires:` missing, invalid, repeated or past | — | low |
 
 The "primary" host for the redirect and header checks is the first of apex/`www` with working HTTPS (or the apex if neither works). **If the primary host has no working HTTPS, only the redirect check runs** — the header and `security.txt` checks are skipped, not failed.
 
